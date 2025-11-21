@@ -1,8 +1,13 @@
 import assert from "node:assert";
 import * as util from "node:util";
 import * as vite from "vite";
-import { isNodeCompat } from "./node-js-compat";
-import { INIT_PATH, UNKNOWN_HOST, WORKER_ENTRY_PATH_HEADER } from "./shared";
+import { VIRTUAL_WORKER_ENTRY } from "./plugins/virtual-modules";
+import {
+	INIT_PATH,
+	IS_ENTRY_WORKER_HEADER,
+	UNKNOWN_HOST,
+	WORKER_ENTRY_PATH_HEADER,
+} from "./shared";
 import { getOutputDirectory } from "./utils";
 import type { WorkerConfig, WorkersResolvedConfig } from "./plugin-config";
 import type { Fetcher } from "@cloudflare/workers-types/experimental";
@@ -12,6 +17,8 @@ import type {
 	ReplaceWorkersTypes,
 	WebSocket,
 } from "miniflare";
+
+export const MAIN_ENTRY_NAME = "index";
 
 interface WebSocketContainer {
 	webSocket?: WebSocket;
@@ -90,7 +97,8 @@ export class CloudflareDevEnvironment extends vite.DevEnvironment {
 
 	async initRunner(
 		worker: ReplaceWorkersTypes<Fetcher>,
-		workerConfig: WorkerConfig
+		workerConfig: WorkerConfig,
+		isEntryWorker: boolean
 	) {
 		this.#worker = worker;
 
@@ -98,7 +106,8 @@ export class CloudflareDevEnvironment extends vite.DevEnvironment {
 			new URL(INIT_PATH, UNKNOWN_HOST),
 			{
 				headers: {
-					[WORKER_ENTRY_PATH_HEADER]: workerConfig.main,
+					[WORKER_ENTRY_PATH_HEADER]: encodeURIComponent(workerConfig.main),
+					[IS_ENTRY_WORKER_HEADER]: String(isEntryWorker),
 					upgrade: "websocket",
 				},
 			}
@@ -130,14 +139,16 @@ export function createCloudflareEnvironmentOptions({
 	mode,
 	environmentName,
 	isEntryWorker,
+	hasNodeJsCompat,
 }: {
 	workerConfig: WorkerConfig;
 	userConfig: vite.UserConfig;
 	mode: vite.ConfigEnv["mode"];
 	environmentName: string;
 	isEntryWorker: boolean;
+	hasNodeJsCompat: boolean;
 }): vite.EnvironmentOptions {
-	const define = getProcessEnvReplacements(workerConfig, mode);
+	const define = getProcessEnvReplacements(hasNodeJsCompat, mode);
 
 	return {
 		resolve: {
@@ -166,7 +177,11 @@ export function createCloudflareEnvironmentOptions({
 			copyPublicDir: false,
 			ssr: true,
 			rollupOptions: {
-				input: workerConfig.main,
+				input: {
+					[MAIN_ENTRY_NAME]: VIRTUAL_WORKER_ENTRY,
+				},
+				// workerd checks the types of the exports so we need to ensure that additional exports are not added to the entry module
+				preserveEntrySignatures: "strict",
 				// rolldown-only option
 				...("rolldownVersion" in vite ? ({ platform: "neutral" } as any) : {}),
 			},
@@ -205,12 +220,12 @@ export function createCloudflareEnvironmentOptions({
  * Gets `process.env` replacement values.
  * `process.env.NODE_ENV` is always replaced.
  * `process.env` is replaced with an empty object if `nodejs_compat` is not enabled
- * @param workerConfig - the Worker config (used to determine if `nodejs_compat` is enabled)
+ * @param hasNodeJsCompat - whether `nodejs_compat` is enabled
  * @param mode - the Vite mode
  * @returns replacement values
  */
 function getProcessEnvReplacements(
-	workerConfig: WorkerConfig,
+	hasNodeJsCompat: boolean,
 	mode: vite.ConfigEnv["mode"]
 ): Record<string, string> {
 	const nodeEnv = process.env.NODE_ENV || mode;
@@ -220,7 +235,7 @@ function getProcessEnvReplacements(
 		"globalThis.process.env.NODE_ENV": JSON.stringify(nodeEnv),
 	};
 
-	return isNodeCompat(workerConfig)
+	return hasNodeJsCompat
 		? nodeEnvReplacements
 		: {
 				...nodeEnvReplacements,
@@ -240,12 +255,14 @@ export function initRunners(
 			async ([environmentName, workerConfig]) => {
 				debuglog("Initializing worker:", workerConfig.name);
 				const worker = await miniflare.getWorker(workerConfig.name);
+				const isEntryWorker =
+					environmentName === resolvedPluginConfig.entryWorkerEnvironmentName;
 
 				return (
 					viteDevServer.environments[
 						environmentName
 					] as CloudflareDevEnvironment
-				).initRunner(worker, workerConfig);
+				).initRunner(worker, workerConfig, isEntryWorker);
 			}
 		)
 	);

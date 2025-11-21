@@ -82,8 +82,6 @@ function mockNoWorkerFound(isBulk = false) {
 	}
 }
 
-vi.unmock("../wrangler-banner");
-
 describe("wrangler secret", () => {
 	const std = mockConsoleMethods();
 	const { setIsTTY } = useMockIsTTY();
@@ -98,22 +96,24 @@ describe("wrangler secret", () => {
 		function mockPutRequest(
 			input: { name: string; text: string },
 			env?: string,
-			legacyEnv = false,
+			useServiceEnvironments = true,
 			expectedScriptName = "script-name"
 		) {
-			const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-			const environment = env && !legacyEnv ? "/environments/:envName" : "";
+			const servicesOrScripts =
+				env && useServiceEnvironments ? "services" : "scripts";
+			const environment =
+				env && useServiceEnvironments ? "/environments/:envName" : "";
 			msw.use(
 				http.put(
 					`*/accounts/:accountId/workers/${servicesOrScripts}/:scriptName${environment}/secrets`,
 					async ({ request, params }) => {
 						expect(params.accountId).toEqual("some-account-id");
 						expect(params.scriptName).toEqual(
-							legacyEnv && env
+							!useServiceEnvironments && env
 								? `${expectedScriptName}-${env}`
 								: expectedScriptName
 						);
-						if (!legacyEnv) {
+						if (useServiceEnvironments) {
 							expect(params.envName).toEqual(env);
 						}
 						const { name, text, type } = (await request.json()) as Record<
@@ -174,7 +174,7 @@ describe("wrangler secret", () => {
 				`);
 			});
 
-			it("should create a secret", async () => {
+			it("should create a secret: service envs", async () => {
 				mockPrompt({
 					text: "Enter a secret value:",
 					options: { isSecret: true },
@@ -194,7 +194,7 @@ describe("wrangler secret", () => {
 				expect(std.err).toMatchInlineSnapshot(`""`);
 			});
 
-			it("should create a secret: legacy envs", async () => {
+			it("should create a secret", async () => {
 				mockPrompt({
 					text: "Enter a secret value:",
 					options: { isSecret: true },
@@ -204,7 +204,7 @@ describe("wrangler secret", () => {
 				mockPutRequest(
 					{ name: "the-key", text: "the-secret" },
 					"some-env",
-					true
+					false
 				);
 				await runWrangler(
 					"secret put the-key --name script-name --env some-env --legacy-env"
@@ -230,7 +230,7 @@ describe("wrangler secret", () => {
 				mockPutRequest(
 					{ name: "the-key", text: "the-secret" },
 					"some-env",
-					false
+					true
 				);
 				await runWrangler(
 					"secret put the-key --name script-name --env some-env --legacy-env false"
@@ -489,7 +489,11 @@ describe("wrangler secret", () => {
 						},
 					});
 					mockStdIn.send("the-secret");
-					mockPutRequest({ name: "the-key", text: "the-secret" }, "test", true);
+					mockPutRequest(
+						{ name: "the-key", text: "the-secret" },
+						"test",
+						false
+					);
 					await runWrangler("secret put the-key --name script-name -e test");
 					expect(std.warn).toMatchInlineSnapshot(`""`);
 				});
@@ -556,23 +560,26 @@ describe("wrangler secret", () => {
 				secretName: string;
 			},
 			env?: string,
-			legacyEnv = false
+			useServiceEnvironments = true
 		) {
-			const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-			const environment = env && !legacyEnv ? "/environments/:envName" : "";
+			const servicesOrScripts =
+				env && useServiceEnvironments ? "services" : "scripts";
+			const environment =
+				env && useServiceEnvironments ? "/environments/:envName" : "";
 			msw.use(
 				http.delete(
 					`*/accounts/:accountId/workers/${servicesOrScripts}/:scriptName${environment}/secrets/:secretName`,
-					({ params }) => {
+					({ request, params }) => {
 						expect(params.accountId).toEqual("some-account-id");
 						expect(params.scriptName).toEqual(
-							legacyEnv && env ? `script-name-${env}` : "script-name"
+							!useServiceEnvironments && env
+								? `script-name-${env}`
+								: "script-name"
 						);
-						if (!legacyEnv) {
-							if (env) {
-								expect(params.secretName).toEqual(input.secretName);
-							}
-						}
+						expect(params.secretName).toEqual(input.secretName);
+						expect(
+							new URL(request.url).searchParams.get("url_encoded")
+						).toEqual("true");
 						return HttpResponse.json(createFetchResult(null));
 					},
 					{ once: true }
@@ -616,11 +623,28 @@ describe("wrangler secret", () => {
 			expect(std.err).toMatchInlineSnapshot(`""`);
 		});
 
-		it("should delete a secret: legacy envs", async () => {
+		it("should delete a secret which name includes special characters", async () => {
+			mockDeleteRequest({ scriptName: "script-name", secretName: "the/key" });
+			mockConfirm({
+				text: "Are you sure you want to permanently delete the secret the/key on the Worker script-name?",
+				result: true,
+			});
+			await runWrangler("secret delete the/key --name script-name");
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				🌀 Deleting the secret the/key on the Worker script-name
+				✨ Success! Deleted secret the/key"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should delete a secret", async () => {
 			mockDeleteRequest(
 				{ scriptName: "script-name", secretName: "the-key" },
 				"some-env",
-				true
+				false
 			);
 			mockConfirm({
 				text: "Are you sure you want to permanently delete the secret the-key on the Worker script-name-some-env?",
@@ -719,7 +743,7 @@ describe("wrangler secret", () => {
 				mockDeleteRequest(
 					{ scriptName: "script-name", secretName: "the-key" },
 					"test",
-					true
+					false
 				);
 				mockConfirm({
 					text: "Are you sure you want to permanently delete the secret the-key on the Worker script-name-test?",
@@ -749,19 +773,23 @@ describe("wrangler secret", () => {
 		function mockListRequest(
 			input: { scriptName: string },
 			env?: string,
-			legacyEnv = false
+			useServiceEnvironments = true
 		) {
-			const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-			const environment = env && !legacyEnv ? "/environments/:envName" : "";
+			const servicesOrScripts =
+				env && useServiceEnvironments ? "services" : "scripts";
+			const environment =
+				env && useServiceEnvironments ? "/environments/:envName" : "";
 			msw.use(
 				http.get(
 					`*/accounts/:accountId/workers/${servicesOrScripts}/:scriptName${environment}/secrets`,
 					({ params }) => {
 						expect(params.accountId).toEqual("some-account-id");
 						expect(params.scriptName).toEqual(
-							legacyEnv && env ? `script-name-${env}` : "script-name"
+							!useServiceEnvironments && env
+								? `script-name-${env}`
+								: "script-name"
 						);
-						if (!legacyEnv) {
+						if (useServiceEnvironments) {
 							expect(params.envName).toEqual(env);
 						}
 
@@ -812,8 +840,8 @@ describe("wrangler secret", () => {
 			expect(std.err).toMatchInlineSnapshot(`""`);
 		});
 
-		it("should list secrets: legacy envs", async () => {
-			mockListRequest({ scriptName: "script-name" }, "some-env", true);
+		it("should list secrets: wrangler environment", async () => {
+			mockListRequest({ scriptName: "script-name" }, "some-env", false);
 			await runWrangler(
 				"secret list --name script-name --env some-env --legacy-env"
 			);
@@ -1170,22 +1198,27 @@ describe("wrangler secret", () => {
 				`[APIError: A request to the Cloudflare API (/accounts/some-account-id/workers/scripts/script-name/settings) failed.]`
 			);
 
-			expect(std.out).toMatchInlineSnapshot(`
-				"
-				 ⛅️ wrangler x.x.x
-				──────────────────
-				🌀 Creating the secrets for the Worker \\"script-name\\"
-
-				🚨 Secrets failed to upload
-
-				[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/script-name/settings) failed.[0m
+			expect(std).toMatchInlineSnapshot(`
+				Object {
+				  "debug": "",
+				  "err": "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/script-name/settings) failed.[0m
 
 				  This is a helpful error [code: 1]
 
 				  If you think this is a bug, please open an issue at:
 				  [4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose[0m
 
-				"
+				",
+				  "info": "",
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				🌀 Creating the secrets for the Worker \\"script-name\\"
+
+				🚨 Secrets failed to upload
+				",
+				  "warn": "",
+				}
 			`);
 		});
 

@@ -1,21 +1,11 @@
 import assert from "node:assert";
-import * as fsp from "node:fs/promises";
-import * as path from "node:path";
 import * as util from "node:util";
-import {
-	cleanupContainers,
-	generateContainerBuildId,
-	resolveDockerHost,
-} from "@cloudflare/containers-shared/src/utils";
+import { prepareContainerImagesForDev } from "@cloudflare/containers-shared";
+import { cleanupContainers } from "@cloudflare/containers-shared/src/utils";
 import { generateStaticRoutingRuleMatcher } from "@cloudflare/workers-shared/asset-worker/src/utils/rules-engine";
-import MagicString from "magic-string";
 import { CoreHeaders, Miniflare } from "miniflare";
 import colors from "picocolors";
 import * as vite from "vite";
-import {
-	createModuleReference,
-	matchAdditionalModule,
-} from "./additional-modules";
 import { hasAssetsConfigChanged } from "./asset-config";
 import { createBuildApp } from "./build";
 import {
@@ -25,58 +15,48 @@ import {
 } from "./cloudflare-environment";
 import {
 	ASSET_WORKER_NAME,
-	DEBUG_PATH,
 	kRequestType,
 	ROUTER_WORKER_NAME,
 } from "./constants";
-import { getDockerPath, prepareContainerImages } from "./containers";
+import { getDockerPath } from "./containers";
 import {
 	addDebugToVitePrintUrls,
+	DEBUG_PATH,
 	getDebugPathHtml,
 	getInputInspectorPortOption,
 	getResolvedInspectorPort,
 } from "./debugging";
-import { writeDeployConfig } from "./deploy-config";
-import {
-	getLocalDevVarsForPreview,
-	hasLocalDevVarsFileChanged,
-} from "./dev-vars";
+import { hasLocalDevVarsFileChanged } from "./dev-vars";
 import {
 	getDevMiniflareOptions,
 	getEntryWorkerConfig,
 	getPreviewMiniflareOptions,
 } from "./miniflare-options";
 import {
-	getGlobalVirtualModule,
-	injectGlobalCode,
-	isGlobalVirtualModule,
-	isNodeAls,
-	isNodeAlsModule,
-	isNodeCompat,
-	nodeCompatEntries,
-	nodeCompatExternals,
-	NODEJS_MODULES_RE,
-	nodejsBuiltins,
-	NodeJsCompatWarnings,
-	resolveNodeJSImport,
-} from "./node-js-compat";
-import {
 	assertIsNotPreview,
 	assertIsPreview,
 	resolvePluginConfig,
 } from "./plugin-config";
-import { additionalModuleGlobalRE, UNKNOWN_HOST } from "./shared";
-import { cleanUrl, createRequestHandler, getOutputDirectory } from "./utils";
+import { additionalModulesPlugin } from "./plugins/additional-modules";
+import {
+	nodeJsAlsPlugin,
+	nodeJsCompatPlugin,
+	nodeJsCompatWarningsPlugin,
+} from "./plugins/nodejs-compat";
+import { outputConfigPlugin } from "./plugins/output-config";
+import { PluginContext } from "./plugins/utils";
+import {
+	virtualClientFallbackPlugin,
+	virtualModulesPlugin,
+} from "./plugins/virtual-modules";
+import { wasmHelperPlugin } from "./plugins/wasm";
+import { UNKNOWN_HOST } from "./shared";
+import { createRequestHandler, getOutputDirectory } from "./utils";
 import { validateWorkerEnvironmentOptions } from "./vite-config";
 import { handleWebSocket } from "./websockets";
 import { getWarningForWorkersConfigs } from "./workers-configs";
-import type {
-	PluginConfig,
-	ResolvedPluginConfig,
-	WorkerConfig,
-} from "./plugin-config";
+import type { PluginConfig } from "./plugin-config";
 import type { StaticRouting } from "@cloudflare/workers-shared/utils/types";
-import type { Unstable_RawConfig } from "wrangler";
 
 export type { PluginConfig } from "./plugin-config";
 
@@ -84,6 +64,8 @@ const debuglog = util.debuglog("@cloudflare:vite-plugin");
 
 // this flag is used to show the workers configs warning only once
 let workersConfigsWarningShown = false;
+/** Used to track whether hooks are being called because of a server restart or a server close event. */
+let restartingServer = false;
 let miniflare: Miniflare | undefined;
 
 /**
@@ -94,15 +76,8 @@ let miniflare: Miniflare | undefined;
  * @param pluginConfig An optional {@link PluginConfig} object.
  */
 export function cloudflare(pluginConfig: PluginConfig = {}): vite.Plugin[] {
-	let resolvedPluginConfig: ResolvedPluginConfig;
-	let resolvedViteConfig: vite.ResolvedConfig;
-
-	const additionalModulePaths = new Set<string>();
-	const nodeJsCompatWarningsMap = new Map<WorkerConfig, NodeJsCompatWarnings>();
+	const ctx = new PluginContext();
 	let containerImageTagsSeen = new Set<string>();
-
-	/** Used to track whether hooks are being called because of a server restart or a server close event. */
-	let restartingServer = false;
 
 	return [
 		{
@@ -112,20 +87,18 @@ export function cloudflare(pluginConfig: PluginConfig = {}): vite.Plugin[] {
 			// Vite `config` Hook
 			// see https://vite.dev/guide/api-plugin.html#config
 			config(userConfig, env) {
-				resolvedPluginConfig = resolvePluginConfig(
-					pluginConfig,
-					userConfig,
-					env
+				ctx.setResolvedPluginConfig(
+					resolvePluginConfig(pluginConfig, userConfig, env)
 				);
 
-				if (resolvedPluginConfig.type === "preview") {
+				if (ctx.resolvedPluginConfig.type === "preview") {
 					return { appType: "custom" };
 				}
 
 				if (!workersConfigsWarningShown) {
 					workersConfigsWarningShown = true;
 					const workersConfigsWarning = getWarningForWorkersConfigs(
-						resolvedPluginConfig.rawConfigs
+						ctx.resolvedPluginConfig.rawConfigs
 					);
 					if (workersConfigsWarning) {
 						console.warn(workersConfigsWarning);
@@ -147,10 +120,10 @@ export function cloudflare(pluginConfig: PluginConfig = {}): vite.Plugin[] {
 						},
 					},
 					environments:
-						resolvedPluginConfig.type === "workers"
+						ctx.resolvedPluginConfig.type === "workers"
 							? {
 									...Object.fromEntries(
-										Object.entries(resolvedPluginConfig.workers).map(
+										Object.entries(ctx.resolvedPluginConfig.workers).map(
 											([environmentName, workerConfig]) => {
 												return [
 													environmentName,
@@ -160,9 +133,13 @@ export function cloudflare(pluginConfig: PluginConfig = {}): vite.Plugin[] {
 														mode: env.mode,
 														environmentName,
 														isEntryWorker:
-															resolvedPluginConfig.type === "workers" &&
+															ctx.resolvedPluginConfig.type === "workers" &&
 															environmentName ===
-																resolvedPluginConfig.entryWorkerEnvironmentName,
+																ctx.resolvedPluginConfig
+																	.entryWorkerEnvironmentName,
+														hasNodeJsCompat:
+															ctx.getNodeJsCompat(environmentName) !==
+															undefined,
 													}),
 												];
 											}
@@ -183,161 +160,25 @@ export function cloudflare(pluginConfig: PluginConfig = {}): vite.Plugin[] {
 					builder: {
 						buildApp:
 							userConfig.builder?.buildApp ??
-							createBuildApp(resolvedPluginConfig),
+							createBuildApp(ctx.resolvedPluginConfig),
 					},
 				};
+			},
+			// Vite `configResolved` Hook
+			// see https://vite.dev/guide/api-plugin.html#configresolved
+			configResolved(resolvedViteConfig) {
+				ctx.setResolvedViteConfig(resolvedViteConfig);
+
+				if (ctx.resolvedPluginConfig.type === "workers") {
+					validateWorkerEnvironmentOptions(
+						ctx.resolvedPluginConfig,
+						ctx.resolvedViteConfig
+					);
+				}
 			},
 			buildStart() {
 				// This resets the value when the dev server restarts
 				workersConfigsWarningShown = false;
-			},
-			// Vite `configResolved` Hook
-			// see https://vite.dev/guide/api-plugin.html#configresolved
-			configResolved(config) {
-				resolvedViteConfig = config;
-
-				if (resolvedPluginConfig.type === "workers") {
-					validateWorkerEnvironmentOptions(
-						resolvedPluginConfig,
-						resolvedViteConfig
-					);
-				}
-			},
-			async transform(code, id) {
-				const workerConfig = getWorkerConfig(this.environment.name);
-
-				if (!workerConfig) {
-					return;
-				}
-
-				const resolvedWorkerEntry = await this.resolve(workerConfig.main);
-
-				if (id === resolvedWorkerEntry?.id) {
-					const modified = new MagicString(code);
-					const hmrCode = `
-if (import.meta.hot) {
-  import.meta.hot.accept();
-}
-						`;
-					modified.append(hmrCode);
-
-					return {
-						code: modified.toString(),
-						map: modified.generateMap({ hires: "boundary", source: id }),
-					};
-				}
-			},
-			generateBundle(_, bundle) {
-				assertIsNotPreview(resolvedPluginConfig);
-
-				let config: Unstable_RawConfig | undefined;
-
-				if (resolvedPluginConfig.type === "workers") {
-					const workerConfig =
-						resolvedPluginConfig.workers[this.environment.name];
-
-					const entryChunk = Object.entries(bundle).find(
-						([_, chunk]) => chunk.type === "chunk" && chunk.isEntry
-					);
-
-					if (!workerConfig || !entryChunk) {
-						return;
-					}
-
-					workerConfig.main = entryChunk[0];
-					workerConfig.no_bundle = true;
-					workerConfig.rules = [
-						{ type: "ESModule", globs: ["**/*.js", "**/*.mjs"] },
-					];
-
-					const isEntryWorker =
-						this.environment.name ===
-						resolvedPluginConfig.entryWorkerEnvironmentName;
-
-					if (isEntryWorker) {
-						const workerOutputDirectory = this.environment.config.build.outDir;
-						const clientOutputDirectory =
-							resolvedViteConfig.environments.client?.build.outDir;
-
-						assert(
-							clientOutputDirectory,
-							"Unexpected error: client output directory is undefined"
-						);
-
-						workerConfig.assets = {
-							...workerConfig.assets,
-							directory: path.relative(
-								path.resolve(resolvedViteConfig.root, workerOutputDirectory),
-								path.resolve(resolvedViteConfig.root, clientOutputDirectory)
-							),
-						};
-					} else {
-						workerConfig.assets = undefined;
-					}
-
-					config = workerConfig;
-
-					if (workerConfig.configPath) {
-						const localDevVars = getLocalDevVarsForPreview(
-							workerConfig.configPath,
-							resolvedPluginConfig.cloudflareEnv
-						);
-						// Save a .dev.vars file to the worker's build output directory if there are local dev vars, so that it will be then detected by `vite preview`.
-						if (localDevVars) {
-							this.emitFile({
-								type: "asset",
-								fileName: ".dev.vars",
-								source: localDevVars,
-							});
-						}
-					}
-				} else if (this.environment.name === "client") {
-					const assetsOnlyConfig = resolvedPluginConfig.config;
-
-					assetsOnlyConfig.assets = {
-						...assetsOnlyConfig.assets,
-						directory: ".",
-					};
-
-					const filesToAssetsIgnore = ["wrangler.json", ".dev.vars"];
-
-					this.emitFile({
-						type: "asset",
-						fileName: ".assetsignore",
-						source: `${filesToAssetsIgnore.join("\n")}\n`,
-					});
-
-					config = assetsOnlyConfig;
-				}
-
-				if (!config) {
-					return;
-				}
-
-				// Set to `undefined` if it's an empty object so that the user doesn't see a warning about using `unsafe` fields when deploying their Worker.
-				if (config.unsafe && Object.keys(config.unsafe).length === 0) {
-					config.unsafe = undefined;
-				}
-
-				this.emitFile({
-					type: "asset",
-					fileName: "wrangler.json",
-					source: JSON.stringify(config),
-				});
-			},
-			writeBundle() {
-				assertIsNotPreview(resolvedPluginConfig);
-
-				// These conditions ensure the deploy config is emitted once per application build as `writeBundle` is called for each environment.
-				// If Vite introduces an additional hook that runs after the application has built then we could use that instead.
-				if (
-					this.environment.name ===
-					(resolvedPluginConfig.type === "workers"
-						? resolvedPluginConfig.entryWorkerEnvironmentName
-						: "client")
-				) {
-					writeDeployConfig(resolvedPluginConfig, resolvedViteConfig);
-				}
 			},
 			// Vite `configureServer` Hook
 			// see https://vite.dev/guide/api-plugin.html#configureserver
@@ -355,23 +196,26 @@ if (import.meta.hot) {
 					}
 				};
 
-				assertIsNotPreview(resolvedPluginConfig);
+				assertIsNotPreview(ctx.resolvedPluginConfig);
 
 				const inputInspectorPort = await getInputInspectorPortOption(
-					resolvedPluginConfig,
+					ctx.resolvedPluginConfig,
 					viteDevServer,
 					miniflare
 				);
 
 				const configChangedHandler = async (changedFilePath: string) => {
-					assertIsNotPreview(resolvedPluginConfig);
+					assertIsNotPreview(ctx.resolvedPluginConfig);
 
 					if (
-						resolvedPluginConfig.configPaths.has(changedFilePath) ||
-						hasLocalDevVarsFileChanged(resolvedPluginConfig, changedFilePath) ||
+						ctx.resolvedPluginConfig.configPaths.has(changedFilePath) ||
+						hasLocalDevVarsFileChanged(
+							ctx.resolvedPluginConfig,
+							changedFilePath
+						) ||
 						hasAssetsConfigChanged(
-							resolvedPluginConfig,
-							resolvedViteConfig,
+							ctx.resolvedPluginConfig,
+							ctx.resolvedViteConfig,
 							changedFilePath
 						)
 					) {
@@ -384,24 +228,17 @@ if (import.meta.hot) {
 				viteDevServer.watcher.on("change", configChangedHandler);
 
 				let containerBuildId: string | undefined;
-				const entryWorkerConfig = getEntryWorkerConfig(resolvedPluginConfig);
-				const hasDevContainers =
-					entryWorkerConfig?.containers?.length &&
-					entryWorkerConfig.dev.enable_containers;
-				const dockerPath = getDockerPath();
+				const entryWorkerConfig = getEntryWorkerConfig(
+					ctx.resolvedPluginConfig
+				);
 
-				if (hasDevContainers) {
-					containerBuildId = generateContainerBuildId();
-					entryWorkerConfig.dev.container_engine =
-						resolveDockerHost(dockerPath);
-				}
-
-				const miniflareDevOptions = await getDevMiniflareOptions({
-					resolvedPluginConfig,
-					viteDevServer,
-					inspectorPort: inputInspectorPort,
-					containerBuildId,
-				});
+				const { config: miniflareDevOptions, allContainerOptions } =
+					await getDevMiniflareOptions({
+						resolvedPluginConfig: ctx.resolvedPluginConfig,
+						viteDevServer,
+						inspectorPort: inputInspectorPort,
+						containerBuildId,
+					});
 
 				if (!miniflare) {
 					debuglog("Creating new Miniflare instance");
@@ -414,11 +251,11 @@ if (import.meta.hot) {
 
 				let preMiddleware: vite.Connect.NextHandleFunction | undefined;
 
-				if (resolvedPluginConfig.type === "workers") {
+				if (ctx.resolvedPluginConfig.type === "workers") {
 					assert(entryWorkerConfig, `No entry Worker config`);
 
 					debuglog("Initializing the Vite module runners");
-					await initRunners(resolvedPluginConfig, viteDevServer, miniflare);
+					await initRunners(ctx.resolvedPluginConfig, viteDevServer, miniflare);
 
 					const entryWorkerName = entryWorkerConfig.name;
 
@@ -435,7 +272,7 @@ if (import.meta.hot) {
 					const staticRouting: StaticRouting | undefined =
 						entryWorkerConfig.assets?.run_worker_first === true
 							? { user_worker: ["/*"] }
-							: resolvedPluginConfig.staticRouting;
+							: ctx.resolvedPluginConfig.staticRouting;
 
 					if (staticRouting) {
 						const excludeRulesMatcher = generateStaticRoutingRuleMatcher(
@@ -469,7 +306,7 @@ if (import.meta.hot) {
 						};
 					}
 
-					if (hasDevContainers) {
+					if (allContainerOptions.size > 0) {
 						viteDevServer.config.logger.info(
 							colors.dim(
 								colors.yellow(
@@ -477,13 +314,14 @@ if (import.meta.hot) {
 								)
 							)
 						);
-						containerImageTagsSeen = await prepareContainerImages({
-							containersConfig: entryWorkerConfig.containers,
-							containerBuildId,
-							isContainersEnabled: entryWorkerConfig.dev.enable_containers,
-							dockerPath,
-							configPath: entryWorkerConfig.configPath,
+						await prepareContainerImagesForDev({
+							dockerPath: getDockerPath(),
+							containerOptions: [...allContainerOptions.values()],
+							onContainerImagePreparationStart: () => {},
+							onContainerImagePreparationEnd: () => {},
 						});
+
+						containerImageTagsSeen = new Set(allContainerOptions.keys());
 						viteDevServer.config.logger.info(
 							colors.dim(
 								colors.yellow(
@@ -507,8 +345,8 @@ if (import.meta.hot) {
 						 *
 						 */
 						process.on("exit", async () => {
-							if (containerImageTagsSeen.size) {
-								cleanupContainers(dockerPath, containerImageTagsSeen);
+							if (allContainerOptions.size > 0) {
+								cleanupContainers(getDockerPath(), containerImageTagsSeen);
 							}
 						});
 					}
@@ -559,34 +397,22 @@ if (import.meta.hot) {
 			// Vite `configurePreviewServer` Hook
 			// see https://vite.dev/guide/api-plugin.html#configurepreviewserver
 			async configurePreviewServer(vitePreviewServer) {
-				assertIsPreview(resolvedPluginConfig);
+				assertIsPreview(ctx.resolvedPluginConfig);
 
 				const inputInspectorPort = await getInputInspectorPortOption(
-					resolvedPluginConfig,
+					ctx.resolvedPluginConfig,
 					vitePreviewServer
 				);
 
-				// first Worker in the Array is always the entry Worker
-				const entryWorkerConfig = resolvedPluginConfig.workers[0];
-				const hasDevContainers =
-					entryWorkerConfig?.containers?.length &&
-					entryWorkerConfig.dev.enable_containers;
-				let containerBuildId: string | undefined;
-
-				if (hasDevContainers) {
-					containerBuildId = generateContainerBuildId();
-				}
-
-				miniflare = new Miniflare(
+				const { config: miniflareOptions, allContainerOptions } =
 					await getPreviewMiniflareOptions({
-						resolvedPluginConfig,
+						resolvedPluginConfig: ctx.resolvedPluginConfig,
 						vitePreviewServer,
 						inspectorPort: inputInspectorPort,
-						containerBuildId,
-					})
-				);
+					});
+				miniflare = new Miniflare(miniflareOptions);
 
-				if (hasDevContainers) {
+				if (allContainerOptions.size > 0) {
 					const dockerPath = getDockerPath();
 
 					vitePreviewServer.config.logger.info(
@@ -596,13 +422,14 @@ if (import.meta.hot) {
 							)
 						)
 					);
-					containerImageTagsSeen = await prepareContainerImages({
-						containersConfig: entryWorkerConfig.containers,
-						containerBuildId,
-						isContainersEnabled: entryWorkerConfig.dev.enable_containers,
-						dockerPath,
-						configPath: entryWorkerConfig.configPath,
+					await prepareContainerImagesForDev({
+						dockerPath: getDockerPath(),
+						containerOptions: [...allContainerOptions.values()],
+						onContainerImagePreparationStart: () => {},
+						onContainerImagePreparationEnd: () => {},
 					});
+					containerImageTagsSeen = new Set(allContainerOptions.keys());
+
 					vitePreviewServer.config.logger.info(
 						colors.dim(colors.yellow("\n⚡️ Containers successfully built.\n"))
 					);
@@ -631,7 +458,7 @@ if (import.meta.hot) {
 			},
 			async buildEnd() {
 				if (
-					resolvedViteConfig.command === "serve" &&
+					ctx.resolvedViteConfig.command === "serve" &&
 					containerImageTagsSeen?.size
 				) {
 					const dockerPath = getDockerPath();
@@ -648,291 +475,38 @@ if (import.meta.hot) {
 				}
 			},
 		},
-		// Plugin to provide a fallback entry file
-		{
-			name: "vite-plugin-cloudflare:fallback-entry",
-			resolveId(source) {
-				if (source === "virtual:__cloudflare_fallback_entry__") {
-					return `\0virtual:__cloudflare_fallback_entry__`;
-				}
-			},
-			load(id) {
-				if (id === "\0virtual:__cloudflare_fallback_entry__") {
-					return ``;
-				}
-			},
-		},
-		// Plugin to support `.wasm?init` extension
-		{
-			name: "vite-plugin-cloudflare:wasm-helper",
-			enforce: "pre",
-			applyToEnvironment(environment) {
-				return getWorkerConfig(environment.name) !== undefined;
-			},
-			load(id) {
-				if (!id.endsWith(".wasm?init")) {
-					return;
-				}
-
-				return `
-					import wasm from "${cleanUrl(id)}";
-					export default function(opts = {}) {
-						return WebAssembly.instantiate(wasm, opts);
-					}
-				`;
-			},
-		},
-		// Plugin to support additional modules
-		{
-			name: "vite-plugin-cloudflare:additional-modules",
-			// We set `enforce: "pre"` so that this plugin runs before the Vite core plugins.
-			// Otherwise the `vite:wasm-fallback` plugin prevents the `.wasm` extension being used for module imports.
-			enforce: "pre",
-			applyToEnvironment(environment) {
-				return getWorkerConfig(environment.name) !== undefined;
-			},
-			async resolveId(source, importer, options) {
-				const additionalModuleType = matchAdditionalModule(source);
-
-				if (!additionalModuleType) {
-					return;
-				}
-
-				// We clean the module URL here as the default rules include `.wasm?module`.
-				// We therefore need the match to include the query param but remove it before resolving the ID.
-				const resolved = await this.resolve(
-					cleanUrl(source),
-					importer,
-					options
-				);
-
-				if (!resolved) {
-					throw new Error(`Import "${source}" not found. Does the file exist?`);
-				}
-
-				// Add the path to the additional module so that we can identify the module in the `hotUpdate` hook
-				additionalModulePaths.add(resolved.id);
-
-				return {
-					external: true,
-					id: createModuleReference(additionalModuleType, resolved.id),
-				};
-			},
-			hotUpdate(options) {
-				if (additionalModulePaths.has(options.file)) {
-					options.server.restart();
-					return [];
-				}
-			},
-			async renderChunk(code, chunk) {
-				const matches = code.matchAll(additionalModuleGlobalRE);
-				let magicString: MagicString | undefined;
-
-				for (const match of matches) {
-					magicString ??= new MagicString(code);
-					const [full, _, modulePath] = match;
-
-					assert(
-						modulePath,
-						`Unexpected error: module path not found in reference ${full}.`
-					);
-
-					let source: Buffer;
-
-					try {
-						source = await fsp.readFile(modulePath);
-					} catch (error) {
-						throw new Error(
-							`Import "${modulePath}" not found. Does the file exist?`
-						);
-					}
-
-					const referenceId = this.emitFile({
-						type: "asset",
-						name: path.basename(modulePath),
-						originalFileName: modulePath,
-						source,
-					});
-
-					const emittedFileName = this.getFileName(referenceId);
-					const relativePath = vite.normalizePath(
-						path.relative(path.dirname(chunk.fileName), emittedFileName)
-					);
-					const importPath = relativePath.startsWith(".")
-						? relativePath
-						: `./${relativePath}`;
-
-					magicString.update(
-						match.index,
-						match.index + full.length,
-						importPath
-					);
-				}
-
-				if (magicString) {
-					return {
-						code: magicString.toString(),
-						map: this.environment.config.build.sourcemap
-							? magicString.generateMap({ hires: "boundary" })
-							: null,
-					};
-				}
-			},
-		},
-		// Plugin that can provide Node.js compatibility support for Vite Environments that are hosted in Cloudflare Workers.
-		{
-			name: "vite-plugin-cloudflare:nodejs-compat",
-			configEnvironment(name) {
-				// Only configure this environment if it is a Worker using Node.js compatibility.
-				if (isNodeCompat(getWorkerConfig(name))) {
-					return {
-						resolve: {
-							builtins: [...nodeCompatExternals],
-						},
-						optimizeDeps: {
-							// This is a list of module specifiers that the dependency optimizer should not follow when doing import analysis.
-							// In this case we provide a list of all the Node.js modules, both those built-in to workerd and those that will be polyfilled.
-							// Obviously we don't want/need the optimizer to try to process modules that are built-in;
-							// But also we want to avoid following the ones that are polyfilled since the dependency-optimizer import analyzer does not
-							// resolve these imports using our `resolveId()` hook causing the optimization step to fail.
-							exclude: [...nodejsBuiltins],
-						},
-					};
-				}
-			},
-			applyToEnvironment(environment) {
-				// Only run this plugin's runtime hooks if it is a Worker using Node.js compatibility.
-				return isNodeCompat(getWorkerConfig(environment.name));
-			},
-			// We need the resolver from this plugin to run before built-in ones, otherwise Vite's built-in
-			// resolver will try to externalize the Node.js module imports (e.g. `perf_hooks` and `node:tty`)
-			// rather than allowing the resolve hook here to alias then to polyfills.
-			enforce: "pre",
-			async resolveId(source, importer, options) {
-				if (isGlobalVirtualModule(source)) {
-					return source;
-				}
-				// See if we can map the `source` to a Node.js compat alias.
-				const result = resolveNodeJSImport(source);
-				if (!result) {
-					// The source is not a Node.js compat alias so just pass it through
-					return this.resolve(source, importer, options);
-				}
-
-				if (this.environment.mode === "dev") {
-					assert(
-						this.environment.depsOptimizer,
-						"depsOptimizer is required in dev mode"
-					);
-					// We are in dev mode (rather than build).
-					// So let's pre-bundle this polyfill entry-point using the dependency optimizer.
-					const { id } = this.environment.depsOptimizer.registerMissingImport(
-						result.unresolved,
-						result.resolved
-					);
-					// We use the unresolved path to the polyfill and let the dependency optimizer's
-					// resolver find the resolved path to the bundled version.
-					return this.resolve(id, importer, options);
-				}
-
-				// We are in build mode so return the absolute path to the polyfill.
-				return this.resolve(result.resolved, importer, options);
-			},
-			load(id) {
-				return getGlobalVirtualModule(id);
-			},
-			async transform(code, id) {
-				// Inject the Node.js compat globals into the entry module for Node.js compat environments.
-				const workerConfig = getWorkerConfig(this.environment.name);
-				if (!workerConfig) {
-					return;
-				}
-				const resolvedId = await this.resolve(workerConfig.main);
-				if (id === resolvedId?.id) {
-					return injectGlobalCode(id, code);
-				}
-			},
-			async configureServer(viteDevServer) {
-				// Pre-optimize Node.js compat library entry-points for those environments that need it.
-				await Promise.all(
-					Object.values(viteDevServer.environments).flatMap(
-						async (environment) => {
-							const workerConfig = getWorkerConfig(environment.name);
-							if (isNodeCompat(workerConfig)) {
-								// Make sure that the dependency optimizer has been initialized.
-								// This ensures that its standard static crawling to identify libraries to optimize still happens.
-								// If you don't call `init()` then the calls to `registerMissingImport()` appear to cancel the static crawling.
-								await environment.depsOptimizer?.init();
-
-								// Register every unenv-preset entry-point with the dependency optimizer upfront before the first request.
-								// Without this the dependency optimizer will try to bundle them on-the-fly in the middle of the first request.
-								// That can potentially cause problems if it causes previously optimized bundles to become stale and need to be bundled.
-								return Array.from(nodeCompatEntries).map((entry) => {
-									const result = resolveNodeJSImport(entry);
-									if (result) {
-										const registration =
-											environment.depsOptimizer?.registerMissingImport(
-												result.unresolved,
-												result.resolved
-											);
-										return registration?.processing;
-									}
-								});
-							}
-						}
-					)
-				);
-			},
-		},
-		// Plugin that handles Node.js Async Local Storage (ALS) compatibility support for Vite Environments that are hosted in Cloudflare Workers.
-		{
-			name: "vite-plugin-cloudflare:nodejs-als",
-			configEnvironment(name) {
-				if (isNodeAls(getWorkerConfig(name))) {
-					return {
-						resolve: {
-							builtins: ["async_hooks", "node:async_hooks"],
-						},
-						optimizeDeps: {
-							exclude: ["async_hooks", "node:async_hooks"],
-						},
-					};
-				}
-			},
-		},
-		// Plugin that provides an __debug path for debugging the Cloudflare Workers.
+		// Plugin that provides a `__debug` path for debugging the Workers
 		{
 			name: "vite-plugin-cloudflare:debug",
-			// Note: this plugin needs to run before the main vite-plugin-cloudflare so that
-			//       the preview middleware here can take precedence
 			enforce: "pre",
 			configureServer(viteDevServer) {
-				assertIsNotPreview(resolvedPluginConfig);
+				assertIsNotPreview(ctx.resolvedPluginConfig);
 				// If we're in a JavaScript Debug terminal, Miniflare will send the inspector ports directly to VSCode for registration
 				// As such, we don't need our inspector proxy and in fact including it causes issue with multiple clients connected to the
 				// inspector endpoint.
 				const inVscodeJsDebugTerminal = !!process.env.VSCODE_INSPECTOR_OPTIONS;
+
 				if (inVscodeJsDebugTerminal) {
 					return;
 				}
 
 				if (
-					resolvedPluginConfig.type === "workers" &&
+					ctx.resolvedPluginConfig.type === "workers" &&
 					pluginConfig.inspectorPort !== false
 				) {
 					addDebugToVitePrintUrls(viteDevServer);
 				}
 
 				const workerNames =
-					resolvedPluginConfig.type === "workers"
-						? Object.values(resolvedPluginConfig.workers).map(
+					ctx.resolvedPluginConfig.type === "workers"
+						? Object.values(ctx.resolvedPluginConfig.workers).map(
 								(worker) => worker.name
 							)
 						: [];
 
 				viteDevServer.middlewares.use(DEBUG_PATH, async (_, res, next) => {
 					const resolvedInspectorPort = await getResolvedInspectorPort(
-						resolvedPluginConfig,
+						ctx.resolvedPluginConfig,
 						miniflare
 					);
 
@@ -946,7 +520,7 @@ if (import.meta.hot) {
 				});
 			},
 			async configurePreviewServer(vitePreviewServer) {
-				assertIsPreview(resolvedPluginConfig);
+				assertIsPreview(ctx.resolvedPluginConfig);
 				// If we're in a JavaScript Debug terminal, Miniflare will send the inspector ports directly to VSCode for registration
 				// As such, we don't need our inspector proxy and in fact including it causes issue with multiple clients connected to the
 				// inspector endpoint.
@@ -956,20 +530,20 @@ if (import.meta.hot) {
 				}
 
 				if (
-					resolvedPluginConfig.workers.length >= 1 &&
-					resolvedPluginConfig.inspectorPort !== false
+					ctx.resolvedPluginConfig.workers.length >= 1 &&
+					ctx.resolvedPluginConfig.inspectorPort !== false
 				) {
 					addDebugToVitePrintUrls(vitePreviewServer);
 				}
 
-				const workerNames = resolvedPluginConfig.workers.map((worker) => {
+				const workerNames = ctx.resolvedPluginConfig.workers.map((worker) => {
 					assert(worker.name, "Expected the Worker to have a name");
 					return worker.name;
 				});
 
 				vitePreviewServer.middlewares.use(DEBUG_PATH, async (_, res, next) => {
 					const resolvedInspectorPort = await getResolvedInspectorPort(
-						resolvedPluginConfig,
+						ctx.resolvedPluginConfig,
 						miniflare
 					);
 
@@ -983,128 +557,51 @@ if (import.meta.hot) {
 				});
 			},
 		},
-		// Plugin to warn if Node.js APIs are being used without nodejs_compat turned on
-		{
-			name: "vite-plugin-cloudflare:nodejs-compat-warnings",
-			// We must ensure that the `resolveId` hook runs before the built-in ones.
-			// Otherwise we never see the Node.js built-in imports since they get handled by default Vite behavior.
-			enforce: "pre",
-			configEnvironment(environmentName) {
-				const workerConfig = getWorkerConfig(environmentName);
-
-				if (workerConfig && !isNodeCompat(workerConfig)) {
-					return {
-						optimizeDeps: {
-							esbuildOptions: {
-								plugins: [
-									{
-										name: "vite-plugin-cloudflare:nodejs-compat-warnings-resolver",
-										setup(build) {
-											build.onResolve(
-												{ filter: NODEJS_MODULES_RE },
-												({ path, importer }) => {
-													if (
-														isNodeAls(workerConfig) &&
-														isNodeAlsModule(path)
-													) {
-														// Skip if this is just async_hooks and Node.js ALS support is on.
-														return;
-													}
-
-													const nodeJsCompatWarnings =
-														nodeJsCompatWarningsMap.get(workerConfig);
-													nodeJsCompatWarnings?.registerImport(path, importer);
-													// Mark this path as external to avoid messy unwanted resolve errors.
-													// It will fail at runtime but we will log warnings to the user.
-													return { path, external: true };
-												}
-											);
-										},
-									},
-								],
-							},
-						},
-					};
-				}
-			},
-			configResolved(resolvedViteConfig) {
-				for (const environmentName of Object.keys(
-					resolvedViteConfig.environments
-				)) {
-					const workerConfig = getWorkerConfig(environmentName);
-
-					if (workerConfig && !isNodeCompat(workerConfig)) {
-						nodeJsCompatWarningsMap.set(
-							workerConfig,
-							new NodeJsCompatWarnings(environmentName, resolvedViteConfig)
-						);
-					}
-				}
-			},
-			async resolveId(source, importer) {
-				const workerConfig = getWorkerConfig(this.environment.name);
-
-				if (workerConfig && !isNodeCompat(workerConfig)) {
-					if (isNodeAls(workerConfig) && isNodeAlsModule(source)) {
-						// Skip if this is just async_hooks and Node.js ALS support is on.
-						return;
-					}
-
-					const nodeJsCompatWarnings =
-						nodeJsCompatWarningsMap.get(workerConfig);
-
-					if (nodejsBuiltins.has(source)) {
-						nodeJsCompatWarnings?.registerImport(source, importer);
-
-						// Mark this path as external to avoid messy unwanted resolve errors.
-						// It will fail at runtime but we will log warnings to the user.
-						return {
-							id: source,
-							external: true,
-						};
-					}
-				}
-			},
-		},
 		// Plugin to handle cron/email/etc triggers
 		{
 			name: "vite-plugin-cloudflare:trigger-handlers",
 			enforce: "pre",
 			async configureServer(viteDevServer) {
-				assertIsNotPreview(resolvedPluginConfig);
+				assertIsNotPreview(ctx.resolvedPluginConfig);
 
-				if (resolvedPluginConfig.type === "workers") {
-					const entryWorkerConfig = getEntryWorkerConfig(resolvedPluginConfig);
+				if (ctx.resolvedPluginConfig.type === "workers") {
+					const entryWorkerConfig = getEntryWorkerConfig(
+						ctx.resolvedPluginConfig
+					);
 					assert(entryWorkerConfig, `No entry Worker config`);
 
 					const entryWorkerName = entryWorkerConfig.name;
 
 					// cron && email triggers
-					viteDevServer.middlewares.use("/cdn-cgi/", (req, res, next) => {
-						const requestHandler = createRequestHandler((request) => {
-							assert(miniflare, `Miniflare not defined`);
+					viteDevServer.middlewares.use(
+						"/cdn-cgi/handler/",
+						(req, res, next) => {
+							const requestHandler = createRequestHandler((request) => {
+								assert(miniflare, `Miniflare not defined`);
 
-							// set the target service that handles these requests
-							// to point to the User Worker (see `getTargetService` fn in
-							// `packages/miniflare/src/workers/core/entry.worker.ts`)
-							request.headers.set(CoreHeaders.ROUTE_OVERRIDE, entryWorkerName);
-							return miniflare.dispatchFetch(request, { redirect: "manual" });
-						});
+								// set the target service that handles these requests
+								// to point to the User Worker (see `getTargetService` fn in
+								// `packages/miniflare/src/workers/core/entry.worker.ts`)
+								request.headers.set(
+									CoreHeaders.ROUTE_OVERRIDE,
+									entryWorkerName
+								);
+								return miniflare.dispatchFetch(request, { redirect: "manual" });
+							});
 
-						// `req.url` is the URL of the request relative to the middleware
-						// mount path. Here we ensure that miniflare receives a request that
-						// reflects the original request url
-						req.url = req.originalUrl;
-						requestHandler(req, res, next);
-					});
+							requestHandler(req, res, next);
+						}
+					);
 				}
 			},
 		},
+		virtualModulesPlugin(ctx),
+		virtualClientFallbackPlugin(ctx),
+		outputConfigPlugin(ctx),
+		wasmHelperPlugin(ctx),
+		additionalModulesPlugin(ctx),
+		nodeJsAlsPlugin(ctx),
+		nodeJsCompatPlugin(ctx),
+		nodeJsCompatWarningsPlugin(ctx),
 	];
-
-	function getWorkerConfig(environmentName: string) {
-		return resolvedPluginConfig.type === "workers"
-			? resolvedPluginConfig.workers[environmentName]
-			: undefined;
-	}
 }

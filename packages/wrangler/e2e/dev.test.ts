@@ -25,7 +25,7 @@ import { getStartedWorkerdProcesses } from "./helpers/workerd-processes";
 const workerName = generateResourceName();
 
 describe.each([
-	{ cmd: "wrangler dev" },
+	{ cmd: "wrangler dev --port=0" },
 	...(CLOUDFLARE_ACCOUNT_ID ? [{ cmd: "wrangler dev --remote" }] : []),
 ])("basic js dev: $cmd", ({ cmd }) => {
 	it(`can modify Worker during ${cmd}`, async () => {
@@ -534,6 +534,55 @@ describe.each([{ cmd: "wrangler dev" }])(
 
 			await worker.waitForReady();
 		});
+
+		it(`can exclude vendored module during ${cmd}`, async () => {
+			const helper = new WranglerE2ETestHelper();
+			await helper.seed({
+				"wrangler.toml": dedent`
+					name = "${workerName}"
+					main = "src/index.py"
+					compatibility_date = "2023-01-01"
+					compatibility_flags = ["python_workers"]
+					[python_modules]
+					exclude = ["excluded_module.py"]
+			`,
+				"src/arithmetic.py": dedent`
+					def mul(a,b):
+						return a*b`,
+				"python_modules/excluded_module.py": dedent`
+					def excluded(a,b):
+						return a*b`,
+				"src/index.py": dedent`
+					from arithmetic import mul
+
+					from js import Response
+					def on_fetch(request):
+						print(f"hello {mul(2,3)}")
+						try:
+							import excluded_module
+							print("excluded_module found")
+						except ImportError:
+							print("excluded_module not found")
+						print(f"end")
+						return Response.new(f"py hello world {mul(2,3)}")`,
+				"package.json": dedent`
+					{
+						"name": "worker",
+						"version": "0.0.0",
+						"private": true
+					}
+					`,
+			});
+			const worker = helper.runLongLived(cmd);
+
+			const { url } = await worker.waitForReady();
+
+			await expect(fetchText(url)).resolves.toBe("py hello world 6");
+
+			await worker.readUntil(/hello 6/);
+			await worker.readUntil(/excluded_module not found/);
+			await worker.readUntil(/end/);
+		});
 	}
 );
 
@@ -684,7 +733,7 @@ describe("hyperdrive dev tests", () => {
 		const worker = helper.runLongLived("wrangler dev", {
 			env: {
 				...process.env,
-				WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: `postgresql://user:pass@127.0.0.1:${port}/some_db`,
+				CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: `postgresql://user:pass@127.0.0.1:${port}/some_db`,
 			},
 		});
 
@@ -703,7 +752,7 @@ describe("hyperdrive dev tests", () => {
 		await socketMsgPromise;
 	});
 
-	it.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
+	it.skipIf(!CLOUDFLARE_ACCOUNT_ID || !process.env.HYPERDRIVE_DATABASE_URL)(
 		"does not require local connection string when running `wrangler dev --remote`",
 		async () => {
 			const helper = new WranglerE2ETestHelper();

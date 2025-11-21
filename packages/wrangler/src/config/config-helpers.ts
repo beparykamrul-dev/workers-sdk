@@ -5,6 +5,7 @@ import dedent from "ts-dedent";
 import { UserError } from "../errors";
 import { logger } from "../logger";
 import { formatMessage, ParseError, parseJSONC, readFileSync } from "../parse";
+import type { RawConfig, RedirectedRawConfig } from "./config";
 
 export type ResolveConfigPathOptions = {
 	useRedirectIfAvailable?: boolean;
@@ -16,6 +17,8 @@ export type ConfigPaths = {
 	/** Absolute path to the user's configuration, which may not be the same as `configPath` if it was redirected. */
 	userConfigPath: string | undefined;
 };
+
+export const PATH_TO_DEPLOY_CONFIG = ".wrangler/deploy/config.json";
 
 /**
  * Resolve the path to the configuration file, given the `config` and `script` optional command line arguments.
@@ -73,7 +76,6 @@ function findRedirectedWranglerConfig(
 	cwd: string,
 	userConfigPath: string | undefined
 ) {
-	const PATH_TO_DEPLOY_CONFIG = ".wrangler/deploy/config.json";
 	const deployConfigPath = findUpSync(PATH_TO_DEPLOY_CONFIG, { cwd });
 	if (deployConfigPath === undefined) {
 		return userConfigPath;
@@ -135,4 +137,12 @@ function findRedirectedWranglerConfig(
 		`);
 		return redirectedConfigPath;
 	}
+}
+
+export function isRedirectedRawConfig(
+	rawConfig: RawConfig,
+	configPath: string | undefined,
+	userConfigPath: string | undefined
+): rawConfig is RedirectedRawConfig {
+	return configPath !== undefined && configPath !== userConfigPath;
 }

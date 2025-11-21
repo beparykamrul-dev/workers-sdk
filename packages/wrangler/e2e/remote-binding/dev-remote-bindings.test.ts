@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import getPort from "get-port";
 import dedent from "ts-dedent";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { CLOUDFLARE_ACCOUNT_ID } from "../helpers/account-id";
 import { WranglerE2ETestHelper } from "../helpers/e2e-wrangler-test";
 import { fetchText } from "../helpers/fetch-text";
@@ -20,22 +20,24 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 
 		beforeAll(async () => {
 			await helper.seed(resolve(__dirname, "./workers"));
-			const deploy = helper.run(
-				`wrangler deploy remote-worker.js --name ${remoteWorkerName} --compatibility-date 2025-01-01`
-			);
-			const deployAlt = helper.run(
-				`wrangler deploy alt-remote-worker.js --name ${alternativeRemoteWorkerName} --compatibility-date 2025-01-01`
-			);
-			await Promise.all([deploy, deployAlt]);
+			const cleanups = await Promise.all([
+				helper
+					.worker({
+						entryPoint: "remote-worker.js",
+						workerName: remoteWorkerName,
+						cleanOnTestFinished: false,
+					})
+					.then(({ cleanup }) => cleanup),
+				helper
+					.worker({
+						entryPoint: "alt-remote-worker.js",
+						workerName: alternativeRemoteWorkerName,
+						cleanOnTestFinished: false,
+					})
+					.then(({ cleanup }) => cleanup),
+			]);
+			return () => Promise.allSettled(cleanups.map((cleanup) => cleanup()));
 		}, 35_000);
-
-		afterAll(async () => {
-			const del = helper.run(`wrangler delete --name ${remoteWorkerName}`);
-			const delAlt = helper.run(
-				`wrangler delete --name ${alternativeRemoteWorkerName}`
-			);
-			await Promise.all([del, delAlt]);
-		});
 
 		it("handles both remote and local service bindings at the same time", async () => {
 			await spawnLocalWorker(helper);
@@ -49,13 +51,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 						{
 							binding: "REMOTE_WORKER",
 							service: remoteWorkerName,
-							experimental_remote: true,
+							remote: true,
 						},
 					],
 				}),
 			});
 
-			const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+			const worker = helper.runLongLived("wrangler dev");
 
 			const { url } = await worker.waitForReady();
 
@@ -77,13 +79,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 						{
 							binding: "REMOTE_WORKER",
 							service: remoteWorkerName,
-							experimental_remote: true,
+							remote: true,
 						},
 					],
 				}),
 			});
 
-			const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+			const worker = helper.runLongLived("wrangler dev");
 
 			const { url } = await worker.waitForReady();
 
@@ -139,13 +141,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				}),
 			});
 
-			const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+			const worker = helper.runLongLived("wrangler dev");
 
 			const { url } = await worker.waitForReady();
 
 			await expect(fetchText(url)).resolves.toMatchInlineSnapshot(`
 			"LOCAL<WORKER>: Hello from a local worker!
-			REMOTE<AI>: "This is a response from Workers AI."
+			REMOTE<AI>: This is a response from Workers AI.
 			"
 		`);
 		});
@@ -163,12 +165,12 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				}),
 			});
 
-			const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+			const worker = helper.runLongLived("wrangler dev");
 
 			const { url } = await worker.waitForReady();
 
-			await expect(fetchText(url)).resolves.toMatchInlineSnapshot(
-				`""This is a response from Workers AI.""`
+			await expect(fetchText(url)).resolves.toContain(
+				"This is a response from Workers AI."
 			);
 
 			// This should only include logs from the user Wrangler session (i.e. a single list of attached bindings, and only one ready message)
@@ -177,7 +179,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			Your Worker has access to the following bindings:
 			Binding        Resource      Mode
 			env.AI         AI            remote
-			▲ [WARNING] AI bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`experimental_remote: true\` for the binding definition in your configuration file.
+			▲ [WARNING] AI bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`remote: true\` for the binding definition in your configuration file.
 			⎔ Starting local server...
 			[wrangler:info] Ready on http://<HOST>:<PORT>
 			[wrangler:info] GET / 200 OK (TIMINGS)`;
@@ -186,7 +188,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			Your Worker has access to the following bindings:
 			Binding        Resource      Mode
 			env.AI         AI            remote
-			▲ [WARNING] AI bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`experimental_remote: true\` for the binding definition in your configuration file.
+			▲ [WARNING] AI bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`remote: true\` for the binding definition in your configuration file.
 			⎔ Starting local server...
 			[wrangler:info] Ready on http://<HOST>:<PORT>
 			[wrangler:info] GET / 200 OK (TIMINGS)`;
@@ -209,13 +211,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 							{
 								binding: "REMOTE_WORKER",
 								service: "non-existent-service-binding",
-								experimental_remote: true,
+								remote: true,
 							},
 						],
 					}),
 				});
 
-				const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+				const worker = helper.runLongLived("wrangler dev");
 
 				await worker.waitForReady();
 
@@ -238,13 +240,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 							{
 								binding: "KV_BINDING",
 								id: "non-existent-kv",
-								experimental_remote: true,
+								remote: true,
 							},
 						],
 					}),
 				});
 
-				const worker = helper.runLongLived("wrangler dev --x-remote-bindings");
+				const worker = helper.runLongLived("wrangler dev");
 
 				await worker.waitForReady();
 
@@ -274,7 +276,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 							{
 								binding: "REMOTE_WORKER",
 								service: remoteWorkerName,
-								experimental_remote: true,
+								remote: true,
 							},
 						],
 					}),
@@ -290,7 +292,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 								// Note: we use the same binding name but bound to a difference service
 								binding: "REMOTE_WORKER",
 								service: alternativeRemoteWorkerName,
-								experimental_remote: true,
+								remote: true,
 							},
 						],
 					}),
@@ -304,7 +306,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				});
 
 				const worker = helper.runLongLived(
-					`wrangler dev --x-remote-bindings -c wrangler.json -c ${localTest}/wrangler.json`
+					`wrangler dev -c wrangler.json -c ${localTest}/wrangler.json`
 				);
 
 				const { url } = await worker.waitForReady();

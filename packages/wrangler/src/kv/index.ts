@@ -2,7 +2,11 @@ import { strict as assert } from "node:assert";
 import { Blob } from "node:buffer";
 import { arrayBuffer } from "node:stream/consumers";
 import { StringDecoder } from "node:string_decoder";
-import { readConfig, updateConfigFile } from "../config";
+import {
+	readConfig,
+	sharedResourceCreationArgs,
+	updateConfigFile,
+} from "../config";
 import { demandOneOfOption } from "../core";
 import { createCommand, createNamespace } from "../core/create-command";
 import { confirm } from "../dialogs";
@@ -15,7 +19,6 @@ import { getValidBindingName } from "../utils/getValidBindingName";
 import { isLocal, printResourceLocation } from "../utils/is-local";
 import {
 	BATCH_MAX_ERRORS_WARNINGS,
-	createKVNamespace,
 	deleteKVBulkKeyValue,
 	deleteKVKeyValue,
 	deleteKVNamespace,
@@ -83,10 +86,10 @@ export const kvNamespaceCreateCommand = createCommand({
 			type: "boolean",
 			describe: "Interact with a preview namespace",
 		},
+		...sharedResourceCreationArgs,
 	},
 	positionalArgs: ["namespace"],
-
-	async handler(args) {
+	async handler(args, { sdk }) {
 		const config = readConfig(args);
 		const environment = args.env ? `${args.env}-` : "";
 		const preview = args.preview ? "_preview" : "";
@@ -96,7 +99,11 @@ export const kvNamespaceCreateCommand = createCommand({
 		printResourceLocation("remote");
 		// TODO: generate a binding name stripping non alphanumeric chars
 		logger.log(`🌀 Creating namespace with title "${title}"`);
-		const namespaceId = await createKVNamespace(config, accountId, title);
+
+		const { id: namespaceId } = await sdk.kv.namespaces.create({
+			account_id: accountId,
+			title,
+		});
 		metrics.sendMetricsEvent("create kv namespace", {
 			sendMetrics: config.send_metrics,
 		});
@@ -105,17 +112,14 @@ export const kvNamespaceCreateCommand = createCommand({
 		const previewString = args.preview ? "preview_" : "";
 
 		await updateConfigFile(
+			"kv_namespaces",
 			(name) => ({
-				kv_namespaces: [
-					{
-						binding: getValidBindingName(name ?? args.namespace, "KV"),
-						[`${previewString}id`]: namespaceId,
-					},
-				],
+				binding: getValidBindingName(name ?? args.namespace, "KV"),
+				[`${previewString}id`]: namespaceId,
 			}),
 			config.configPath,
 			args.env,
-			!args.preview
+			{ ...args, updateConfig: preview ? false : args.updateConfig }
 		);
 	},
 });
@@ -131,16 +135,21 @@ export const kvNamespaceListCommand = createCommand({
 	args: {},
 
 	behaviour: { printBanner: false, printResourceLocation: false },
-	async handler(args) {
-		const config = readConfig(args);
-
+	async handler(_, { config, sdk }) {
 		const accountId = await requireAuth(config);
 
-		// TODO: we should show bindings if they exist for given ids
+		const allNamespaces = [];
 
-		logger.log(
-			JSON.stringify(await listKVNamespaces(config, accountId), null, "  ")
-		);
+		for await (const namespace of sdk.kv.namespaces.list({
+			account_id: accountId,
+			per_page: 1000,
+			order: "title",
+			direction: "asc",
+		})) {
+			allNamespaces.push(namespace);
+		}
+
+		logger.log(JSON.stringify(allNamespaces, null, "  "));
 		metrics.sendMetricsEvent("list kv namespaces", {
 			sendMetrics: config.send_metrics,
 		});
@@ -179,7 +188,7 @@ export const kvNamespaceDeleteCommand = createCommand({
 		printResourceLocation("remote");
 		let id;
 		try {
-			id = getKVNamespaceId(args, config);
+			id = await getKVNamespaceId(args, config, false);
 		} catch (e) {
 			throw new CommandLineArgsError(
 				"Not able to delete namespace.\n" + ((e as Error).message ?? e)
@@ -374,7 +383,7 @@ export const kvKeyPutCommand = createCommand({
 	async handler({ key, ttl, expiration, metadata, ...args }) {
 		const localMode = isLocal(args);
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 		// One of `args.path` and `args.value` must be defined
 		const value = args.path
 			? readFileSyncToBuffer(args.path)
@@ -486,7 +495,7 @@ export const kvKeyListCommand = createCommand({
 		const localMode = isLocal(args);
 		// TODO: support for limit+cursor (pagination)
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 
 		let result: NamespaceKeyInfo[];
 		let metricEvent: EventNames;
@@ -577,7 +586,7 @@ export const kvKeyGetCommand = createCommand({
 	async handler({ key, ...args }) {
 		const localMode = isLocal(args);
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 
 		let bufferKVValue;
 		let metricEvent: EventNames;
@@ -669,7 +678,7 @@ export const kvKeyDeleteCommand = createCommand({
 	async handler({ key, ...args }) {
 		const localMode = isLocal(args);
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 
 		logger.log(`Deleting the key "${key}" on namespace ${namespaceId}.`);
 
@@ -744,7 +753,7 @@ export const kvBulkGetCommand = createCommand({
 	async handler({ filename, ...args }) {
 		const localMode = isLocal(args);
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 
 		const content = parseJSON(readFileSync(filename), filename) as (
 			| string
@@ -886,7 +895,7 @@ export const kvBulkPutCommand = createCommand({
 		// but we'll do that in the future if needed.
 
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 		const content = parseJSON(readFileSync(filename), filename);
 
 		if (!Array.isArray(content)) {
@@ -1036,7 +1045,7 @@ export const kvBulkDeleteCommand = createCommand({
 	async handler({ filename, ...args }) {
 		const localMode = isLocal(args);
 		const config = readConfig(args);
-		const namespaceId = getKVNamespaceId(args, config);
+		const namespaceId = await getKVNamespaceId(args, config, localMode);
 
 		if (!args.force) {
 			const result = await confirm(

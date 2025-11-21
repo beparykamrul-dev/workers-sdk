@@ -33,6 +33,11 @@ import {
 	getCIOverrideName,
 	getWorkersCIBranchName,
 } from "../environment-variables/misc-variables";
+import {
+	applyServiceAndEnvironmentTags,
+	tagsAreEqual,
+	warnOnErrorUpdatingServiceAndEnvironmentTags,
+} from "../environments";
 import { UserError } from "../errors";
 import { getFlag } from "../experimental-flags";
 import { logger } from "../logger";
@@ -55,9 +60,10 @@ import { formatCompatibilityDate } from "../utils/compatibility-date";
 import { helpIfErrorIsSizeOrScriptStartup } from "../utils/friendly-validator-errors";
 import { getRules } from "../utils/getRules";
 import { getScriptName } from "../utils/getScriptName";
-import { isLegacyEnv } from "../utils/isLegacyEnv";
 import { printBindings } from "../utils/print-bindings";
 import { retryOnAPIFailure } from "../utils/retry";
+import { useServiceEnvironments } from "../utils/useServiceEnvironments";
+import { patchNonVersionedScriptSettings } from "./api";
 import type { AssetsOptions } from "../assets";
 import type { Config } from "../config";
 import type { Entry } from "../deployment-bundle/entry";
@@ -71,7 +77,7 @@ type Props = {
 	entry: Entry;
 	rules: Config["rules"];
 	name: string;
-	legacyEnv: boolean | undefined;
+	useServiceEnvironments: boolean | undefined;
 	env: string | undefined;
 	compatibilityDate: string | undefined;
 	compatibilityFlags: string[] | undefined;
@@ -104,6 +110,7 @@ export const versionsUploadCommand = createCommand({
 		owner: "Workers: Authoring and Testing",
 		status: "stable",
 	},
+	positionalArgs: ["script"],
 	args: {
 		script: {
 			describe: "The path to an entry point for your Worker",
@@ -111,17 +118,33 @@ export const versionsUploadCommand = createCommand({
 			requiresArg: true,
 		},
 		name: {
-			describe: "Name of the worker",
+			describe: "Name of the Worker",
+			type: "string",
+			requiresArg: true,
+		},
+		tag: {
+			describe: "A tag for this Worker Gradual Rollouts Version",
+			type: "string",
+			requiresArg: true,
+		},
+		message: {
+			describe:
+				"A descriptive message for this Worker Gradual Rollouts Version",
+			type: "string",
+			requiresArg: true,
+		},
+		"preview-alias": {
+			describe: "Name of an alias for this Worker version",
 			type: "string",
 			requiresArg: true,
 		},
 		bundle: {
-			describe: "Run wrangler's compilation step before publishing",
+			describe: "Run Wrangler's compilation step before publishing",
 			type: "boolean",
 			hidden: true,
 		},
 		"no-bundle": {
-			describe: "Skip internal build steps and directly deploy Worker",
+			describe: "Skip internal build steps and directly upload Worker",
 			type: "boolean",
 			default: false,
 		},
@@ -231,24 +254,8 @@ export const versionsUploadCommand = createCommand({
 			deprecated: true,
 		},
 		"dry-run": {
-			describe: "Don't actually deploy",
+			describe: "Compile a project without actually uploading the version.",
 			type: "boolean",
-		},
-		tag: {
-			describe: "A tag for this Worker Gradual Rollouts Version",
-			type: "string",
-			requiresArg: true,
-		},
-		message: {
-			describe:
-				"A descriptive message for this Worker Gradual Rollouts Version",
-			type: "string",
-			requiresArg: true,
-		},
-		"preview-alias": {
-			describe: "Name of an alias for this Worker version",
-			type: "string",
-			requiresArg: true,
 		},
 		"experimental-auto-create": {
 			describe: "Automatically provision draft bindings with new resources",
@@ -263,8 +270,8 @@ export const versionsUploadCommand = createCommand({
 		overrideExperimentalFlags: (args) => ({
 			MULTIWORKER: false,
 			RESOURCES_PROVISION: args.experimentalProvision ?? false,
-			REMOTE_BINDINGS: args.experimentalRemoteBindings ?? false,
 			DEPLOY_REMOTE_DIFF_CHECK: false,
+			AUTOCREATE_RESOURCES: args.experimentalAutoCreate,
 		}),
 		warnIfMultipleEnvsConfiguredButNoneSpecified: true,
 	},
@@ -357,7 +364,7 @@ export const versionsUploadCommand = createCommand({
 				name,
 				rules: getRules(config),
 				entry,
-				legacyEnv: isLegacyEnv(config),
+				useServiceEnvironments: useServiceEnvironments(config),
 				env: args.env,
 				compatibilityDate: args.latest
 					? formatCompatibilityDate(new Date())
@@ -376,7 +383,7 @@ export const versionsUploadCommand = createCommand({
 				outDir: args.outdir,
 				dryRun: args.dryRun,
 				noBundle: !(args.bundle ?? !config.no_bundle),
-				keepVars: false,
+				keepVars: config.keep_vars,
 				projectRoot: entry.projectRoot,
 				tag: args.tag,
 				message: args.message,
@@ -409,6 +416,7 @@ export default async function versionsUpload(props: Props): Promise<{
 	const { config, accountId, name } = props;
 	let versionId: string | null = null;
 	let workerTag: string | null = null;
+	let tags: string[] = []; // arbitrary metadata tags, not to be confused with script tag or annotations
 
 	if (accountId && name) {
 		try {
@@ -418,6 +426,7 @@ export default async function versionsUpload(props: Props): Promise<{
 				default_environment: {
 					script: {
 						tag: string;
+						tags: string[] | null;
 						last_deployed_from: "dash" | "wrangler" | "api";
 					};
 				};
@@ -427,6 +436,7 @@ export default async function versionsUpload(props: Props): Promise<{
 			);
 
 			workerTag = script.tag;
+			tags = script.tags ?? tags;
 
 			if (script.last_deployed_from === "dash") {
 				logger.warn(
@@ -577,7 +587,12 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 			bundleType,
 			...bundle
 		} = props.noBundle
-			? await noBundleWorker(props.entry, props.rules, props.outDir)
+			? await noBundleWorker(
+					props.entry,
+					props.rules,
+					props.outDir,
+					config.python_modules.exclude
+				)
 			: await bundleWorker(
 					props.entry,
 					typeof destination === "string" ? destination : destination.path,
@@ -645,7 +660,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 			? await getMigrationsToUpload(scriptName, {
 					accountId,
 					config,
-					legacyEnv: props.legacyEnv,
+					useServiceEnvironments: props.useServiceEnvironments,
 					env: props.env,
 					dispatchNamespace: undefined,
 				})
@@ -691,7 +706,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 				: undefined,
 			compatibility_date: compatibilityDate,
 			compatibility_flags: compatibilityFlags,
-			keepVars: false, // the wrangler.toml should be the source-of-truth for vars
+			keepVars: props.keepVars ?? false,
 			keepSecrets: true, // until wrangler.toml specifies secret bindings, we need to inherit from the previous Worker Version
 			placement,
 			tail_consumers: config.tail_consumers,
@@ -826,6 +841,19 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 				}
 
 				throw err;
+			}
+
+			// Update service and environment tags when using environments
+
+			const nextTags = applyServiceAndEnvironmentTags(config, tags);
+			if (!tagsAreEqual(tags, nextTags)) {
+				try {
+					await patchNonVersionedScriptSettings(config, accountId, scriptName, {
+						tags: nextTags,
+					});
+				} catch {
+					warnOnErrorUpdatingServiceAndEnvironmentTags();
+				}
 			}
 		}
 		if (props.outFile) {

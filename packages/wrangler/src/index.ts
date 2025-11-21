@@ -1,10 +1,11 @@
 import assert from "node:assert";
-import os from "node:os";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { checkMacOSVersion } from "@cloudflare/cli";
+import { checkMacOSVersion, setLogLevel } from "@cloudflare/cli";
 import { ApiError } from "@cloudflare/containers-shared";
+import { UserError as ContainersUserError } from "@cloudflare/containers-shared/src/error";
 import chalk from "chalk";
+import Cloudflare from "cloudflare";
 import { ProxyAgent, setGlobalDispatcher } from "undici";
 import makeCLI from "yargs";
 import { version as wranglerVersion } from "../package.json";
@@ -21,6 +22,7 @@ import {
 	certUploadMtlsCommand,
 	certUploadNamespace,
 } from "./cert/cert";
+import { renderError } from "./cfetch";
 import { checkNamespace, checkStartupCommand } from "./check/commands";
 import { cloudchamber } from "./cloudchamber";
 import { experimental_readRawConfig, readConfig } from "./config";
@@ -61,6 +63,7 @@ import {
 	dispatchNamespaceRenameCommand,
 } from "./dispatch-namespace";
 import { docs } from "./docs";
+import { getEnvironmentVariableFactory } from "./environment-variables/factory";
 import { COMPLIANCE_REGION_CONFIG_UNKNOWN } from "./environment-variables/misc-variables";
 import {
 	CommandLineArgsError,
@@ -145,12 +148,23 @@ import {
 } from "./pages/secret";
 import { pagesProjectUploadCommand } from "./pages/upload";
 import { pagesProjectValidateCommand } from "./pages/validate";
-import { APIError, formatMessage, ParseError } from "./parse";
+import { APIError, ParseError } from "./parse";
 import { pipelinesNamespace } from "./pipelines";
 import { pipelinesCreateCommand } from "./pipelines/cli/create";
 import { pipelinesDeleteCommand } from "./pipelines/cli/delete";
 import { pipelinesGetCommand } from "./pipelines/cli/get";
 import { pipelinesListCommand } from "./pipelines/cli/list";
+import { pipelinesSetupCommand } from "./pipelines/cli/setup";
+import { pipelinesSinksNamespace } from "./pipelines/cli/sinks";
+import { pipelinesSinksCreateCommand } from "./pipelines/cli/sinks/create";
+import { pipelinesSinksDeleteCommand } from "./pipelines/cli/sinks/delete";
+import { pipelinesSinksGetCommand } from "./pipelines/cli/sinks/get";
+import { pipelinesSinksListCommand } from "./pipelines/cli/sinks/list";
+import { pipelinesStreamsNamespace } from "./pipelines/cli/streams";
+import { pipelinesStreamsCreateCommand } from "./pipelines/cli/streams/create";
+import { pipelinesStreamsDeleteCommand } from "./pipelines/cli/streams/delete";
+import { pipelinesStreamsGetCommand } from "./pipelines/cli/streams/get";
+import { pipelinesStreamsListCommand } from "./pipelines/cli/streams/list";
 import { pipelinesUpdateCommand } from "./pipelines/cli/update";
 import { pubSubCommands } from "./pubsub/pubsub-commands";
 import { queuesNamespace } from "./queues/cli/commands";
@@ -188,6 +202,9 @@ import {
 	r2BucketUpdateStorageClassCommand,
 } from "./r2/bucket";
 import {
+	r2BucketCatalogCompactionDisableCommand,
+	r2BucketCatalogCompactionEnableCommand,
+	r2BucketCatalogCompactionNamespace,
 	r2BucketCatalogDisableCommand,
 	r2BucketCatalogEnableCommand,
 	r2BucketCatalogGetCommand,
@@ -246,6 +263,7 @@ import {
 	r2BucketSippyGetCommand,
 	r2BucketSippyNamespace,
 } from "./r2/sippy";
+import { r2SqlNamespace, r2SqlQueryCommand } from "./r2/sql";
 import {
 	secretBulkCommand,
 	secretDeleteCommand,
@@ -314,6 +332,12 @@ import { versionsSecretsListCommand } from "./versions/secrets/list";
 import { versionsSecretPutCommand } from "./versions/secrets/put";
 import { versionsUploadCommand } from "./versions/upload";
 import { versionsViewCommand } from "./versions/view";
+import { vpcServiceCreateCommand } from "./vpc/create";
+import { vpcServiceDeleteCommand } from "./vpc/delete";
+import { vpcServiceGetCommand } from "./vpc/get";
+import { vpcNamespace, vpcServiceNamespace } from "./vpc/index";
+import { vpcServiceListCommand } from "./vpc/list";
+import { vpcServiceUpdateCommand } from "./vpc/update";
 import { workflowsInstanceNamespace, workflowsNamespace } from "./workflows";
 import { workflowsDeleteCommand } from "./workflows/commands/delete";
 import { workflowsDescribeCommand } from "./workflows/commands/describe";
@@ -370,17 +394,19 @@ export function createCLIParser(argv: string[]) {
 			array: true,
 			requiresArg: true,
 		},
-		"experimental-remote-bindings": {
-			describe: `Experimental: Enable Remote Bindings`,
-			type: "boolean",
-			hidden: true,
-			alias: ["x-remote-bindings"],
-		},
 		"experimental-provision": {
 			describe: `Experimental: Enable automatic resource provisioning`,
 			type: "boolean",
+			default: true,
 			hidden: true,
 			alias: ["x-provision"],
+		},
+		"experimental-auto-create": {
+			describe: "Automatically provision draft bindings with new resources",
+			type: "boolean",
+			default: true,
+			hidden: true,
+			alias: "x-auto-create",
 		},
 	} as const;
 	// Type check result against CommonYargsOptions to make sure we've included
@@ -840,6 +866,18 @@ export function createCLIParser(argv: string[]) {
 			definition: r2BucketCatalogGetCommand,
 		},
 		{
+			command: "wrangler r2 bucket catalog compaction",
+			definition: r2BucketCatalogCompactionNamespace,
+		},
+		{
+			command: "wrangler r2 bucket catalog compaction enable",
+			definition: r2BucketCatalogCompactionEnableCommand,
+		},
+		{
+			command: "wrangler r2 bucket catalog compaction disable",
+			definition: r2BucketCatalogCompactionDisableCommand,
+		},
+		{
 			command: "wrangler r2 bucket notification",
 			definition: r2BucketNotificationNamespace,
 		},
@@ -954,6 +992,14 @@ export function createCLIParser(argv: string[]) {
 		{
 			command: "wrangler r2 bucket lock set",
 			definition: r2BucketLockSetCommand,
+		},
+		{
+			command: "wrangler r2 sql",
+			definition: r2SqlNamespace,
+		},
+		{
+			command: "wrangler r2 sql query",
+			definition: r2SqlQueryCommand,
 		},
 	]);
 	registry.registerNamespace("r2");
@@ -1351,6 +1397,10 @@ export function createCLIParser(argv: string[]) {
 			definition: pipelinesNamespace,
 		},
 		{
+			command: "wrangler pipelines setup",
+			definition: pipelinesSetupCommand,
+		},
+		{
 			command: "wrangler pipelines create",
 			definition: pipelinesCreateCommand,
 		},
@@ -1370,8 +1420,74 @@ export function createCLIParser(argv: string[]) {
 			command: "wrangler pipelines delete",
 			definition: pipelinesDeleteCommand,
 		},
+		{
+			command: "wrangler pipelines streams",
+			definition: pipelinesStreamsNamespace,
+		},
+		{
+			command: "wrangler pipelines streams create",
+			definition: pipelinesStreamsCreateCommand,
+		},
+		{
+			command: "wrangler pipelines streams list",
+			definition: pipelinesStreamsListCommand,
+		},
+		{
+			command: "wrangler pipelines streams get",
+			definition: pipelinesStreamsGetCommand,
+		},
+		{
+			command: "wrangler pipelines streams delete",
+			definition: pipelinesStreamsDeleteCommand,
+		},
+		{
+			command: "wrangler pipelines sinks",
+			definition: pipelinesSinksNamespace,
+		},
+		{
+			command: "wrangler pipelines sinks create",
+			definition: pipelinesSinksCreateCommand,
+		},
+		{
+			command: "wrangler pipelines sinks list",
+			definition: pipelinesSinksListCommand,
+		},
+		{
+			command: "wrangler pipelines sinks get",
+			definition: pipelinesSinksGetCommand,
+		},
+		{
+			command: "wrangler pipelines sinks delete",
+			definition: pipelinesSinksDeleteCommand,
+		},
 	]);
 	registry.registerNamespace("pipelines");
+
+	registry.define([
+		{ command: "wrangler vpc", definition: vpcNamespace },
+		{ command: "wrangler vpc service", definition: vpcServiceNamespace },
+		{
+			command: "wrangler vpc service create",
+			definition: vpcServiceCreateCommand,
+		},
+		{
+			command: "wrangler vpc service delete",
+			definition: vpcServiceDeleteCommand,
+		},
+		{
+			command: "wrangler vpc service get",
+			definition: vpcServiceGetCommand,
+		},
+		{
+			command: "wrangler vpc service list",
+			definition: vpcServiceListCommand,
+		},
+		{
+			command: "wrangler vpc service update",
+			definition: vpcServiceUpdateCommand,
+		},
+	]);
+	registry.registerNamespace("vpc");
 
 	registry.define([
 		{ command: "wrangler hello-world", definition: helloWorldNamespace },
@@ -1482,6 +1598,14 @@ export async function main(argv: string[]): Promise<void> {
 		// Update logger level, before we do any logging
 		if (Object.keys(LOGGER_LEVELS).includes(args.logLevel as string)) {
 			logger.loggerLevel = args.logLevel as LoggerLevel;
+			// Also set the CLI package log level to match
+			setLogLevel(args.logLevel as LoggerLevel);
+		}
+		const envLogLevel = getEnvironmentVariableFactory({
+			variableName: "WRANGLER_LOG",
+		})()?.toLowerCase();
+		if (envLogLevel) {
+			setLogLevel(envLogLevel as LoggerLevel);
 		}
 		// Middleware called for each sub-command, but only want to record once
 		if (recordedCommand) {
@@ -1563,7 +1687,7 @@ export async function main(argv: string[]): Promise<void> {
 				logger.error(e.cause);
 			} else {
 				assert(isAuthenticationError(e));
-				logger.log(formatMessage(e));
+				logger.error(e);
 			}
 			const envAuth = getAuthFromEnv();
 			if (envAuth !== undefined && "apiToken" in envAuth) {
@@ -1586,7 +1710,7 @@ export async function main(argv: string[]): Promise<void> {
 			e.notes.push({
 				text: "\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose",
 			});
-			logger.log(formatMessage(e));
+			logger.error(e);
 		} else if (e instanceof JsonFriendlyFatalError) {
 			logger.log(e.message);
 		} else if (
@@ -1598,7 +1722,7 @@ export async function main(argv: string[]): Promise<void> {
 			// https://github.com/vadimdemedes/ink/blob/546fe16541fd05ad4e638d6842ca4cbe88b4092b/src/components/App.tsx#L138-L148
 			mayReport = false;
 
-			const currentPlatform = os.platform();
+			const currentPlatform = process.platform;
 
 			const thisTerminalIsUnsupported =
 				"This terminal doesn't support raw mode.";
@@ -1625,6 +1749,15 @@ export async function main(argv: string[]): Promise<void> {
 			mayReport = false;
 			errorType = "BuildFailure";
 			logBuildFailure(e.cause.errors, e.cause.warnings);
+		} else if (e instanceof Cloudflare.APIError) {
+			const error = new APIError({
+				text: `A request to the Cloudflare API failed.`,
+				notes: [...e.errors.map((err) => ({ text: renderError(err) }))],
+			});
+			error.notes.push({
+				text: "\nIf you think this is a bug, please open an issue at: https://github.com/cloudflare/workers-sdk/issues/new/choose",
+			});
+			logger.error(error);
 		} else {
 			if (
 				// Is this a StartDevEnv error event? If so, unwrap the cause, which is usually the user-recognisable error
@@ -1647,7 +1780,10 @@ export async function main(argv: string[]): Promise<void> {
 				logger.debug(loggableException.stack);
 			}
 
-			if (!(loggableException instanceof UserError)) {
+			if (
+				!(loggableException instanceof UserError) &&
+				!(loggableException instanceof ContainersUserError)
+			) {
 				await logPossibleBugMessage();
 			}
 		}
@@ -1657,6 +1793,7 @@ export async function main(argv: string[]): Promise<void> {
 			mayReport &&
 			// ...and it's not a user error
 			!(loggableException instanceof UserError) &&
+			!(loggableException instanceof ContainersUserError) &&
 			// ...and it's not an un-reportable API error
 			!(loggableException instanceof APIError && !loggableException.reportable)
 		) {
@@ -1674,7 +1811,10 @@ export async function main(argv: string[]): Promise<void> {
 				durationMinutes: durationMs / 1000 / 60,
 				errorType:
 					errorType ?? (e instanceof Error ? e.constructor.name : undefined),
-				errorMessage: e instanceof UserError ? e.telemetryMessage : undefined,
+				errorMessage:
+					e instanceof UserError || e instanceof ContainersUserError
+						? e.telemetryMessage
+						: undefined,
 			},
 			argv
 		);

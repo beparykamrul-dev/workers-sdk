@@ -4,8 +4,10 @@ declare namespace Cloudflare {
 	interface Env {
 		KV: KVNamespace;
 		HELLO_WORLD: HelloWorldBinding;
+		IMAGES: ImagesBinding;
 		WAE: AnalyticsEngineDataset;
 		RATE_LIMITER: RateLimit;
+		HYPERDRIVE: Hyperdrive;
 	}
 }
 interface Env extends Cloudflare.Env {}

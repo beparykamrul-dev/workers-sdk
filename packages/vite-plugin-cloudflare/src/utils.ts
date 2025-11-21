@@ -45,8 +45,17 @@ export function createRequestHandler(
 	next: vite.Connect.NextFunction
 ) => Promise<void> {
 	return async (req, res, next) => {
+		let request: Request | undefined;
+
 		try {
-			const request = createRequest(req, res);
+			// Built in vite middleware trims out the base path when passing in the request
+			// We can restore it by using the `originalUrl` property
+			// This makes sure the worker receives the correct url in both dev using vite and production
+			if (req.originalUrl) {
+				req.url = req.originalUrl;
+			}
+			request = createRequest(req, res);
+
 			let response = await handler(toMiniflareRequest(request), req);
 
 			// Vite uses HTTP/2 when `server.https` or `preview.https` is enabled
@@ -58,17 +67,27 @@ export function createRequestHandler(
 
 			await sendResponse(res, response as unknown as Response);
 		} catch (error) {
+			if (request?.signal.aborted) {
+				// If the request was aborted, ignore the error
+				return;
+			}
+
 			next(error);
 		}
 	};
 }
 
 function toMiniflareRequest(request: Request): MiniflareRequest {
-	// We set the X-Forwarded-Host header to the original host as the `Host` header inside a Worker will contain the workerd host
 	const host = request.headers.get("Host");
-	if (host) {
+	const xForwardedHost = request.headers.get("X-Forwarded-Host");
+
+	if (host && !xForwardedHost) {
+		// Set the `x-forwarded-host` header to the host of the Vite server if it is not already set
+		// Note that the `host` header inside the Worker will contain the workerd host
+		// TODO: reconsider this when adopting `miniflare.dispatchFetch` as it may be possible to provide the Vite server host in the `host` header
 		request.headers.set("X-Forwarded-Host", host);
 	}
+
 	// Undici sets the `Sec-Fetch-Mode` header to `cors` so we capture it in a custom header to be converted back later.
 	const secFetchMode = request.headers.get("Sec-Fetch-Mode");
 	if (secFetchMode) {
@@ -79,5 +98,6 @@ function toMiniflareRequest(request: Request): MiniflareRequest {
 		headers: [["accept-encoding", "identity"], ...request.headers],
 		body: request.body,
 		duplex: "half",
+		signal: request.signal,
 	});
 }

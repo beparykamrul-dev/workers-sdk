@@ -67,11 +67,13 @@ export type WorkerMetadataBinding =
 	| { type: "version_metadata"; name: string }
 	| { type: "data_blob"; name: string; part: string }
 	| { type: "kv_namespace"; name: string; namespace_id: string; raw?: boolean }
+	| { type: "media"; name: string }
 	| {
 			type: "send_email";
 			name: string;
 			destination_address?: string;
 			allowed_destination_addresses?: string[];
+			allowed_sender_addresses?: string[];
 	  }
 	| {
 			type: "durable_object_namespace";
@@ -152,6 +154,17 @@ export type WorkerMetadataBinding =
 			enable_timer?: boolean;
 	  }
 	| {
+			type: "ratelimit";
+			name: string;
+			namespace_id: string;
+			simple: { limit: number; period: 10 | 60 };
+	  }
+	| { type: "vpc_service"; name: string; service_id: string }
+	| {
+			type: "worker_loader";
+			name: string;
+	  }
+	| {
 			type: "logfwdr";
 			name: string;
 			destination: string;
@@ -207,7 +220,10 @@ export type WorkerMetadata = WorkerMetadataPut | WorkerMetadataVersionsPost;
 /**
  * Creates a `FormData` upload from a `CfWorkerInit`.
  */
-export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
+export function createWorkerUploadForm(
+	worker: CfWorkerInit,
+	options?: { dryRun: true }
+): FormData {
 	const formData = new FormData();
 	const {
 		main,
@@ -267,6 +283,14 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 	});
 
 	bindings.kv_namespaces?.forEach(({ id, binding, raw }) => {
+		// If we're doing a dry run there's no way to know whether or not a KV namespace
+		// is inheritable or requires provisioning (since that would require hitting the API).
+		// As such, _assume_ any undefined IDs are inheritable when doing a dry run.
+		// When this Worker is actually deployed, some may be provisioned at the point of deploy
+		if (options?.dryRun) {
+			id ??= INHERIT_SYMBOL;
+		}
+
 		if (id === undefined) {
 			throw new UserError(`${binding} bindings must have an "id" field`);
 		}
@@ -295,11 +319,16 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 			"allowed_destination_addresses" in emailBinding
 				? emailBinding.allowed_destination_addresses
 				: undefined;
+		const allowed_sender_addresses =
+			"allowed_sender_addresses" in emailBinding
+				? emailBinding.allowed_sender_addresses
+				: undefined;
 		metadataBindings.push({
 			name: emailBinding.name,
 			type: "send_email",
 			destination_address,
 			allowed_destination_addresses,
+			allowed_sender_addresses,
 		});
 	});
 
@@ -340,6 +369,9 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 
 	bindings.r2_buckets?.forEach(
 		({ binding, bucket_name, jurisdiction, raw }) => {
+			if (options?.dryRun) {
+				bucket_name ??= INHERIT_SYMBOL;
+			}
 			if (bucket_name === undefined) {
 				throw new UserError(
 					`${binding} bindings must have a "bucket_name" field`
@@ -365,6 +397,9 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 
 	bindings.d1_databases?.forEach(
 		({ binding, database_id, database_internal_env, raw }) => {
+			if (options?.dryRun) {
+				database_id ??= INHERIT_SYMBOL;
+			}
 			if (database_id === undefined) {
 				throw new UserError(
 					`${binding} bindings must have a "database_id" field`
@@ -424,6 +459,23 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 		});
 	});
 
+	bindings.ratelimits?.forEach(({ name, namespace_id, simple }) => {
+		metadataBindings.push({
+			name,
+			type: "ratelimit",
+			namespace_id,
+			simple,
+		});
+	});
+
+	bindings.vpc_services?.forEach(({ binding, service_id }) => {
+		metadataBindings.push({
+			name: binding,
+			type: "vpc_service",
+			service_id,
+		});
+	});
+
 	bindings.services?.forEach(
 		({ binding, service, environment, entrypoint, props }) => {
 			metadataBindings.push({
@@ -478,6 +530,13 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 		});
 	});
 
+	bindings.worker_loaders?.forEach(({ binding }) => {
+		metadataBindings.push({
+			name: binding,
+			type: "worker_loader",
+		});
+	});
+
 	bindings.logfwdr?.bindings.forEach(({ name, destination }) => {
 		metadataBindings.push({
 			name: name,
@@ -527,6 +586,13 @@ export function createWorkerUploadForm(worker: CfWorkerInit): FormData {
 			name: bindings.images.binding,
 			type: "images",
 			raw: bindings.images.raw,
+		});
+	}
+
+	if (bindings.media !== undefined) {
+		metadataBindings.push({
+			name: bindings.media.binding,
+			type: "media",
 		});
 	}
 

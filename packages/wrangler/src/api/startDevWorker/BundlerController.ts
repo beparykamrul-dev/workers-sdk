@@ -106,7 +106,8 @@ export class BundlerController extends Controller<BundlerControllerEventMap> {
 				? await noBundleWorker(
 						entry,
 						config.build.moduleRules,
-						this.#tmpDir.path
+						this.#tmpDir.path,
+						config.pythonModules?.exclude ?? []
 					)
 				: await bundleWorker(entry, this.#tmpDir.path, {
 						bundle: true,
@@ -279,6 +280,7 @@ export class BundlerController extends Controller<BundlerControllerEventMap> {
 					config.compatibilityDate,
 					config.compatibilityFlags
 				),
+				pythonModulesExcludes: config.pythonModules?.exclude ?? [],
 			},
 			(cb) => {
 				const newBundle = cb(this.#currentBundle);
@@ -342,13 +344,41 @@ export class BundlerController extends Controller<BundlerControllerEventMap> {
 			});
 		}
 
-		void this.#startCustomBuild(event.config);
-		void this.#startBundle(event.config);
-		void this.#ensureWatchingAssets(event.config);
+		void this.#startCustomBuild(event.config).catch((err) => {
+			logger.error("Failed to run custom build:", err);
+			this.emitErrorEvent({
+				type: "error",
+				reason: "Failed to run custom build",
+				cause: castErrorCause(err),
+				source: "BundlerController",
+				data: { config: event.config },
+			});
+		});
+		void this.#startBundle(event.config).catch((err) => {
+			logger.error("Failed to start bundler:", err);
+			this.emitErrorEvent({
+				type: "error",
+				reason: "Failed to start bundler",
+				cause: castErrorCause(err),
+				source: "BundlerController",
+				data: { config: event.config },
+			});
+		});
+		void this.#ensureWatchingAssets(event.config).catch((err) => {
+			logger.error("Failed to watch assets:", err);
+			this.emitErrorEvent({
+				type: "error",
+				reason: "Failed to watch assets",
+				cause: castErrorCause(err),
+				source: "BundlerController",
+				data: { config: event.config },
+			});
+		});
 	}
 
-	async teardown() {
+	override async teardown() {
 		logger.debug("BundlerController teardown beginning...");
+		await super.teardown();
 		this.#customBuildAborter?.abort();
 		this.#tmpDir?.remove();
 		await Promise.all([

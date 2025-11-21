@@ -10,14 +10,18 @@ import {
 	logConsoleMessage,
 	maybeHandleNetworkLoadResource,
 } from "../../dev/inspect";
-import { castLogLevel, WranglerLog } from "../../dev/miniflare";
-import { handleRuntimeStdioWithStructuredLogs } from "../../dev/miniflare/stdio";
+import {
+	castLogLevel,
+	handleStructuredLogs,
+	WranglerLog,
+} from "../../dev/miniflare";
 import { getHttpsOptions } from "../../https-options";
 import { logger } from "../../logger";
 import { getSourceMappedStack } from "../../sourcemap";
+import { assertNever } from "../../utils/assert-never";
 import { Controller } from "./BaseController";
 import { castErrorCause } from "./events";
-import { assertNever, createDeferred } from "./utils";
+import { createDeferred } from "./utils";
 import type { EsbuildBundle } from "../../dev/use-esbuild";
 import type { ControllerEventMap } from "./BaseController";
 import type {
@@ -136,8 +140,7 @@ export class ProxyController extends Controller<ProxyControllerEventMap> {
 				},
 				this.localServerReady.promise
 			),
-			handleRuntimeStdio: handleRuntimeStdioWithStructuredLogs,
-			structuredWorkerdLogs: true,
+			handleStructuredLogs,
 			liveReload: false,
 		};
 
@@ -549,7 +552,8 @@ export class ProxyController extends Controller<ProxyControllerEventMap> {
 	}
 
 	_torndown = false;
-	async teardown() {
+	override async teardown() {
+		await super.teardown();
 		logger.debug("ProxyController teardown beginning...");
 		this._torndown = true;
 

@@ -1,4 +1,5 @@
 import {
+	ApplicationAffinityColocation,
 	getCloudflareContainerRegistry,
 	SchedulingPolicy,
 	SecretAccessType,
@@ -6,7 +7,7 @@ import {
 import { http, HttpResponse } from "msw";
 import patchConsole from "patch-console";
 import { mockAccountId, mockApiToken } from "../helpers/mock-account-id";
-import { mockCLIOutput } from "../helpers/mock-console";
+import { mockCLIOutput, mockConsoleMethods } from "../helpers/mock-console";
 import { useMockIsTTY } from "../helpers/mock-istty";
 import { msw } from "../helpers/msw";
 import { runInTempDir } from "../helpers/run-in-tmp";
@@ -82,6 +83,7 @@ function mockModifyApplication(
 describe("cloudchamber apply", () => {
 	const { setIsTTY } = useMockIsTTY();
 	const std = mockCLIOutput();
+	mockConsoleMethods();
 
 	mockAccountId();
 	mockApiToken();
@@ -129,7 +131,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/something:hello\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│
 			│  SUCCESS  Created application my-container-app (Application ID: abc)
@@ -197,7 +199,7 @@ describe("cloudchamber apply", () => {
 			│
 			│   ...
 			│
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│     [containers.constraints]
 			│ -   tier = 3
 			│ +   tier = 2
@@ -287,7 +289,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/other-app:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -375,7 +377,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/other-app:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -459,7 +461,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/other-app:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -996,7 +998,7 @@ describe("cloudchamber apply", () => {
 			├ EDIT my-container-app
 			│
 			│     image = \\"docker.io/beep:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│ + [containers.configuration.observability.logs]
 			│ + enabled = true
 			│     [containers.constraints]
@@ -1063,7 +1065,7 @@ describe("cloudchamber apply", () => {
 			├ EDIT my-container-app
 			│
 			│     image = \\"docker.io/beep:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│ + [containers.configuration.observability.logs]
 			│ + enabled = true
 			│     [containers.constraints]
@@ -1134,7 +1136,7 @@ describe("cloudchamber apply", () => {
 			│
 			├ EDIT my-container-app
 			│
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│   [containers.configuration.observability.logs]
 			│ - enabled = true
 			│ + enabled = false
@@ -1206,7 +1208,7 @@ describe("cloudchamber apply", () => {
 			│
 			├ EDIT my-container-app
 			│
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│   [containers.configuration.observability.logs]
 			│ - enabled = true
 			│ + enabled = false
@@ -1277,7 +1279,7 @@ describe("cloudchamber apply", () => {
 			│
 			├ EDIT my-container-app
 			│
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│   [containers.configuration.observability.logs]
 			│ - enabled = true
 			│ + enabled = false
@@ -1351,7 +1353,7 @@ describe("cloudchamber apply", () => {
 			│
 			├ EDIT my-container-app
 			│
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│   [containers.configuration.observability.logs]
 			│ - enabled = true
 			│ + enabled = false
@@ -1553,7 +1555,7 @@ describe("cloudchamber apply", () => {
 					name: "my-container-app",
 					instances: 3,
 					class_name: "DurableObjectClass",
-					instance_type: "dev",
+					instance_type: "lite",
 					image: "docker.io/beep:boop",
 					constraints: {
 						tier: 2,
@@ -1581,7 +1583,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/beep:boop\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│
 			│  SUCCESS  Created application my-container-app (Application ID: abc)
@@ -1707,7 +1709,7 @@ describe("cloudchamber apply", () => {
 			│   scheduling_policy = \\"regional\\"
 			│     [containers.configuration]
 			│     image = \\"docker.io/beep:boop\\"
-			│ -   instance_type = \\"dev\\"
+			│ -   instance_type = \\"lite\\"
 			│ +   instance_type = \\"standard\\"
 			│     [containers.constraints]
 			│ -   tier = 3
@@ -1868,7 +1870,7 @@ describe("cloudchamber apply", () => {
 			│     [containers.configuration]
 			│     image = \\"docker.io/beep:boop\\"
 			│ -   instance_type = \\"basic\\"
-			│ +   instance_type = \\"dev\\"
+			│ +   instance_type = \\"lite\\"
 			│     [containers.constraints]
 			│ -   tier = 3
 			│ +   tier = 2
@@ -1882,7 +1884,7 @@ describe("cloudchamber apply", () => {
 		`);
 		expect(std.stderr).toMatchInlineSnapshot(`""`);
 		const app = await applicationReqBodyPromise;
-		expect(app.configuration?.instance_type).toEqual("dev");
+		expect(app.configuration?.instance_type).toEqual("lite");
 	});
 
 	test("expands image names from managed registry when creating an application", async () => {
@@ -1932,7 +1934,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"${registry}/some-account-id/hello:1.0\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│
 			│  SUCCESS  Created application my-container-app (Application ID: abc)
@@ -1998,7 +2000,7 @@ describe("cloudchamber apply", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"registry.cloudflare.com/some-account-id/hello:1.0\\"
-			│ -   instance_type = \\"dev\\"
+			│ -   instance_type = \\"lite\\"
 			│ +   instance_type = \\"standard\\"
 			│     [containers.constraints]
 			│ -   tier = 3
@@ -2014,5 +2016,83 @@ describe("cloudchamber apply", () => {
 		expect(std.stderr).toMatchInlineSnapshot(`""`);
 		const app = await applicationReqBodyPromise;
 		expect(app.configuration?.instance_type).toEqual("standard");
+	});
+
+	test("updates affinities", async () => {
+		setIsTTY(false);
+		const registry = getCloudflareContainerRegistry();
+		writeWranglerConfig({
+			name: "my-container",
+			containers: [
+				{
+					name: "my-container-app",
+					instances: 3,
+					class_name: "DurableObjectClass",
+					image: `${registry}/hello:1.0`,
+					instance_type: "lite",
+					constraints: {
+						tier: 1,
+					},
+					affinities: {
+						hardware_generation: "highest-overall-performance",
+					},
+				},
+			],
+		});
+
+		mockGetApplications([
+			{
+				id: "abc",
+				name: "my-container-app",
+				instances: 3,
+				created_at: new Date().toString(),
+				version: 1,
+				account_id: "1",
+				scheduling_policy: SchedulingPolicy.REGIONAL,
+				configuration: {
+					image: `${registry}/hello:1.0`,
+					disk: {
+						size: "2GB",
+						size_mb: 2000,
+					},
+					vcpu: 0.0625,
+					memory: "256MB",
+					memory_mib: 256,
+				},
+				constraints: {
+					tier: 1,
+				},
+				affinities: {
+					colocation: ApplicationAffinityColocation.DATACENTER,
+				},
+			},
+		]);
+
+		const applicationReqBodyPromise = mockModifyApplication();
+		await runWrangler("cloudchamber apply");
+		expect(std.stdout).toMatchInlineSnapshot(`
+			"╭ Deploy a container application deploy changes to your application
+			│
+			│ Container application changes
+			│
+			├ EDIT my-container-app
+			│
+			│   scheduling_policy = \\"regional\\"
+			│     [containers.affinities]
+			│ -   colocation = \\"datacenter\\"
+			│ +   hardware_generation = \\"highest-overall-performance\\"
+			│     [containers.configuration]
+			│     image = \\"registry.cloudflare.com/some-account-id/hello:1.0\\"
+			│
+			│
+			│  SUCCESS  Modified application my-container-app
+			│
+			╰ Applied changes
+
+			"
+		`);
+		expect(std.stderr).toMatchInlineSnapshot(`""`);
+		const app = await applicationReqBodyPromise;
+		expect(app.configuration?.instance_type).toEqual("lite");
 	});
 });

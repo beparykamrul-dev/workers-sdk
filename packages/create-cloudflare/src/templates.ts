@@ -39,11 +39,12 @@ import queuesTemplate from "templates/queues/c3";
 import qwikTemplate from "templates/qwik/c3";
 import reactRouterTemplate from "templates/react-router/c3";
 import reactTemplate from "templates/react/c3";
-import remixTemplate from "templates/remix/c3";
 import scheduledTemplate from "templates/scheduled/c3";
 import solidTemplate from "templates/solid/c3";
 import svelteTemplate from "templates/svelte/c3";
+import tanStackStartTemplate from "templates/tanstack-start/c3";
 import vueTemplate from "templates/vue/c3";
+import wakuTemplate from "templates/waku/c3";
 import { isInsideGitRepo } from "./git";
 import { validateProjectDirectory, validateTemplateUrl } from "./validators";
 import type { Option } from "@cloudflare/cli/interactive";
@@ -202,10 +203,11 @@ export function getFrameworkMap({ experimental = false }): TemplateMap {
 			qwik: qwikTemplate,
 			react: reactTemplate,
 			"react-router": reactRouterTemplate,
-			remix: remixTemplate,
 			solid: solidTemplate,
 			svelte: svelteTemplate,
+			"tanstack-start": tanStackStartTemplate,
 			vue: vueTemplate,
+			waku: wakuTemplate,
 		};
 	}
 }
@@ -529,6 +531,10 @@ export const createContext = async (
 			}
 
 			frameworkConfig = frameworkConfig.platformVariants[platform];
+		} else if (args.platform && args.platform !== frameworkConfig.platform) {
+			throw new Error(
+				`The ${frameworkConfig.displayName} framework doesn't support the "${args.platform}" platform`,
+			);
 		}
 
 		template = {
@@ -821,6 +827,23 @@ export const downloadRemoteTemplate = async (
 	}
 };
 
+function updatePythonPackageName(path: string, projectName: string) {
+	const pyprojectTomlPath = resolve(path, "pyproject.toml");
+	if (!existsSync(pyprojectTomlPath)) {
+		// Not a python template
+		return;
+	}
+	const s = spinner();
+	s.start("Updating name in `pyproject.toml`");
+	let pyprojectTomlContents = readFile(pyprojectTomlPath);
+	pyprojectTomlContents = pyprojectTomlContents.replace(
+		'"TBD"',
+		`"${projectName}"`,
+	);
+	writeFile(pyprojectTomlPath, pyprojectTomlContents);
+	s.stop(`${brandColor("updated")} ${dim("`pyproject.toml`")}`);
+}
+
 export const updatePackageName = async (ctx: C3Context) => {
 	// Update package.json with project name
 	const placeholderNames = ["<TBD>", "TBD", ""];
@@ -838,6 +861,7 @@ export const updatePackageName = async (ctx: C3Context) => {
 
 	writeJSON(pkgJsonPath, pkgJson);
 	s.stop(`${brandColor("updated")} ${dim("`package.json`")}`);
+	updatePythonPackageName(ctx.project.path, ctx.project.name);
 };
 
 export const updatePackageScripts = async (ctx: C3Context) => {
@@ -929,7 +953,25 @@ export const addWranglerToGitIgnore = (ctx: C3Context) => {
 		wranglerGitIgnoreFilesToAdd.push("!.dev.vars.example");
 	}
 
-	const hasDotEnv = existingGitIgnoreContent.match(/^\/?\.env\*(\s|$)/m);
+	/**
+	 * We check for the following type of occurrences:
+	 *
+	 * ```
+	 * .env
+	 * .env*
+	 * .env.<local|production|staging|...>
+	 * .env*.<local|production|staging|...>
+	 * ```
+	 *
+	 * Any of these may alone on a line or be followed by a space and a trailing comment:
+	 *
+	 * ```
+	 * .env.<local|production|staging> # some trailing comment
+	 * ```
+	 */
+	const hasDotEnv = existingGitIgnoreContent.match(
+		/^\/?\.env\*?(\..*?)?(\s|$)/m,
+	);
 	if (!hasDotEnv) {
 		wranglerGitIgnoreFilesToAdd.push(".env*");
 	}

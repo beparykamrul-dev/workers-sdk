@@ -112,10 +112,7 @@ export class MultiworkerRuntimeController extends LocalRuntimeController {
 		try {
 			const configBundle = await convertToConfigBundle(data);
 
-			const experimentalRemoteBindings =
-				data.config.dev.experimentalRemoteBindings;
-
-			if (experimentalRemoteBindings && !data.config.dev?.remote) {
+			if (data.config.dev?.remote !== false) {
 				// note: remote bindings use (transitively) LocalRuntimeController, so we need to import
 				// from the module lazily in order to avoid circular dependency issues
 				const { maybeStartOrUpdateRemoteProxySession } = await import(
@@ -184,7 +181,6 @@ export class MultiworkerRuntimeController extends LocalRuntimeController {
 				this.#proxyToUserWorkerAuthenticationSecret,
 				this.#remoteProxySessionsData.get(data.config.name)?.session
 					?.remoteProxyConnectionString,
-				!!experimentalRemoteBindings,
 				(registry) => {
 					this.emitDevRegistryUpdateEvent({
 						type: "devRegistryUpdate",
@@ -291,7 +287,6 @@ export class MultiworkerRuntimeController extends LocalRuntimeController {
 
 	#teardown = async (): Promise<void> => {
 		logger.debug("MultiworkerRuntimeController teardown beginning...");
-
 		if (this.#mf) {
 			logger.log(chalk.dim("⎔ Shutting down local server..."));
 		}
@@ -313,7 +308,8 @@ export class MultiworkerRuntimeController extends LocalRuntimeController {
 
 		logger.debug("MultiworkerRuntimeController teardown complete");
 	};
-	async teardown() {
+	override async teardown() {
+		await super.teardown();
 		return this.#mutex.runWith(this.#teardown);
 	}
 }

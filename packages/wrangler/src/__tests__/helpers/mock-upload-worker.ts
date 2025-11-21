@@ -1,7 +1,17 @@
 import { http, HttpResponse } from "msw";
-import { mockGetWorkerSubdomain } from "./mock-workers-subdomain";
+import { ParseError } from "../../parse";
+import {
+	getSubdomainValues,
+	getSubdomainValuesAPIMock,
+} from "../../triggers/deploy";
+import {
+	mockGetWorkerSubdomain,
+	mockUpdateWorkerSubdomain,
+} from "./mock-workers-subdomain";
 import { createFetchResult, msw } from "./msw";
 import { serialize, toString } from "./serialize-form-data-entry";
+import { readWranglerConfig } from "./write-wrangler-config";
+import type { RawConfig, RawEnvironment } from "../../config";
 import type {
 	AssetConfigMetadata,
 	WorkerMetadata,
@@ -13,12 +23,14 @@ import type { HttpResponseResolver } from "msw";
 /** Create a mock handler for the request to upload a worker script. */
 export function mockUploadWorkerRequest(
 	options: {
+		wranglerConfigPath?: string;
 		expectedBaseUrl?: string;
 		expectedEntry?: string | RegExp | ((entry: string | null) => void);
 		expectedMainModule?: string;
 		expectedType?: "esm" | "sw" | "none";
 		expectedBindings?: unknown;
 		expectedModules?: Record<string, string | null>;
+		excludedModules?: string[];
 		expectedCompatibilityDate?: string;
 		expectedCompatibilityFlags?: string[];
 		expectedMigrations?: CfWorkerInit["migrations"];
@@ -27,7 +39,7 @@ export function mockUploadWorkerRequest(
 		expectedCapnpSchema?: string;
 		expectedLimits?: CfWorkerInit["limits"];
 		env?: string;
-		legacyEnv?: boolean;
+		useServiceEnvironments?: boolean;
 		keepVars?: boolean;
 		keepSecrets?: boolean;
 		tag?: string;
@@ -50,7 +62,7 @@ export function mockUploadWorkerRequest(
 		);
 		expect(params.accountId).toEqual("some-account-id");
 		expect(params.scriptName).toEqual(expectedScriptName);
-		if (!legacyEnv) {
+		if (useServiceEnvironments) {
 			expect(params.envName).toEqual(env);
 		}
 		if (useOldUploadApi) {
@@ -131,6 +143,9 @@ export function mockUploadWorkerRequest(
 		for (const [name, content] of Object.entries(expectedModules)) {
 			expect(await serialize(formBody.get(name))).toEqual(content);
 		}
+		for (const name of excludedModules) {
+			expect(formBody.get(name)).toBeNull();
+		}
 
 		if (useOldUploadApi) {
 			return HttpResponse.json(
@@ -169,10 +184,11 @@ export function mockUploadWorkerRequest(
 		expectedType = "esm",
 		expectedBindings,
 		expectedModules = {},
+		excludedModules = [],
 		expectedCompatibilityDate,
 		expectedCompatibilityFlags,
 		env = undefined,
-		legacyEnv = false,
+		useServiceEnvironments = true,
 		expectedMigrations,
 		expectedTailConsumers,
 		expectedUnsafeMetaData,
@@ -189,9 +205,9 @@ export function mockUploadWorkerRequest(
 
 	const expectedScriptName =
 		options.expectedScriptName ??
-		"test-name" + (legacyEnv && env ? `-${env}` : "");
+		"test-name" + (!useServiceEnvironments && env ? `-${env}` : "");
 
-	if (env && !legacyEnv) {
+	if (env && useServiceEnvironments) {
 		msw.use(
 			http.put(
 				"*/accounts/:accountId/workers/services/:scriptName/environments/:envName",
@@ -236,11 +252,48 @@ export function mockUploadWorkerRequest(
 			)
 		);
 	}
-	// TODO make explicit by callers?
+	// Every upload is followed by subdomain requests, to check and set subdomain status.
+	// TODO: make this explicit by callers?
+	let config: RawConfig = {};
+	try {
+		config = readWranglerConfig(options.wranglerConfigPath);
+	} catch (e) {
+		if (e instanceof ParseError) {
+			// Ignore, config is either bad or doesn't exist.
+		} else {
+			throw e;
+		}
+	}
+	let envConfig: RawEnvironment = config;
+	if (env) {
+		envConfig = config.env?.[env] ?? {};
+	}
+	const subdomainDefaults = getSubdomainValuesAPIMock(
+		envConfig.workers_dev,
+		envConfig.preview_urls,
+		envConfig.routes ?? []
+	);
 	mockGetWorkerSubdomain({
-		enabled: true,
+		enabled: subdomainDefaults.workers_dev,
+		previews_enabled: subdomainDefaults.preview_urls,
 		env,
-		legacyEnv,
+		useServiceEnvironments,
+		expectedScriptName,
+	});
+	const subdomainValues = getSubdomainValues(
+		envConfig.workers_dev,
+		envConfig.preview_urls,
+		envConfig.routes ?? []
+	);
+	mockUpdateWorkerSubdomain({
+		enabled: subdomainValues.workers_dev,
+		previews_enabled: subdomainValues.preview_urls,
+		response: {
+			enabled: subdomainDefaults.workers_dev,
+			previews_enabled: subdomainDefaults.preview_urls,
+		},
+		env,
+		useServiceEnvironments,
 		expectedScriptName,
 	});
 }

@@ -36,6 +36,8 @@ export type RawConfig = Partial<ConfigFields<RawDevConfig>> &
 	RawEnvironment &
 	EnvironmentMap & { $schema?: string };
 
+export type RedirectedRawConfig = RawConfig & Partial<ComputedFields>;
+
 export interface ComputedFields {
 	/** The path to the Wrangler configuration file (if any, and possibly redirected from the user Wrangler configuration) used to create this configuration. */
 	configPath: string | undefined;
@@ -48,6 +50,10 @@ export interface ComputedFields {
 	 * It can be useful to know what the top-level name was before the flattening.
 	 */
 	topLevelName: string | undefined;
+	/** A list of environment names declared in the raw configuration. */
+	definedEnvironments: string[] | undefined;
+	/** The name of the environment being targeted. */
+	targetEnvironment: string | undefined;
 }
 
 export interface ConfigFields<Dev extends RawDevConfig> {
@@ -280,6 +286,8 @@ export const defaultWranglerConfig: Config = {
 	configPath: undefined,
 	userConfigPath: undefined,
 	topLevelName: undefined,
+	definedEnvironments: undefined,
+	targetEnvironment: undefined,
 
 	/*====================================================*/
 	/*      Fields supported by both Workers & Pages      */
@@ -324,8 +332,11 @@ export const defaultWranglerConfig: Config = {
 	analytics_engine_datasets: [],
 	ai: undefined,
 	images: undefined,
+	media: undefined,
 	version_metadata: undefined,
 	unsafe_hello_world: [],
+	ratelimits: [],
+	worker_loaders: [],
 
 	/*====================================================*/
 	/*           Fields supported by Workers only         */
@@ -346,7 +357,7 @@ export const defaultWranglerConfig: Config = {
 	preserve_file_names: undefined,
 	base_dir: undefined,
 	workers_dev: undefined,
-	preview_urls: true,
+	preview_urls: undefined,
 	route: undefined,
 	routes: undefined,
 	tsconfig: undefined,
@@ -370,6 +381,7 @@ export const defaultWranglerConfig: Config = {
 	observability: { enabled: true },
 	/** The default here is undefined so that we can delegate to the CLOUDFLARE_COMPLIANCE_REGION environment variable. */
 	compliance_region: undefined,
+	python_modules: { exclude: ["**/*.pyc"] },
 
 	/** NON-INHERITABLE ENVIRONMENT FIELDS **/
 	define: {},
@@ -381,4 +393,5 @@ export const defaultWranglerConfig: Config = {
 	mtls_certificates: [],
 	tail_consumers: undefined,
 	pipelines: [],
+	vpc_services: [],
 };

@@ -235,7 +235,10 @@ describe("whoami", () => {
 		);
 		await runWrangler(`whoami --account "account-2"`);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Getting User settings...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Getting User settings...
 			👋 You are logged in with an OAuth Token, associated with the email user@example.com.
 			┌─┬─┐
 			│ Account Name │ Account ID │
@@ -268,6 +271,7 @@ describe("whoami", () => {
 			  - secrets_store:write
 			  - containers:write
 			  - cloudchamber:write
+			  - connectivity:admin
 
 
 			🎢 Membership roles in \\"Account Two\\": Contact account super admin to change your permissions.
@@ -291,7 +295,10 @@ describe("whoami", () => {
 		);
 		await runWrangler(`whoami --account "account-2"`);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Getting User settings...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Getting User settings...
 			👋 You are logged in with an OAuth Token, associated with the email user@example.com.
 			┌─┬─┐
 			│ Account Name │ Account ID │
@@ -324,6 +331,7 @@ describe("whoami", () => {
 			  - secrets_store:write
 			  - containers:write
 			  - cloudchamber:write
+			  - connectivity:admin
 
 
 			🎢 Unable to get membership roles. Make sure you have permissions to read the account. Are you missing the \`User->Memberships->Read\` permission?"

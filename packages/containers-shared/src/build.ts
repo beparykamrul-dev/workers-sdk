@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import { readFileSync } from "fs";
+import { UserError } from "./error";
 import type {
 	BuildArgs,
 	ContainerDevOptions,
@@ -14,6 +15,7 @@ export async function constructBuildCommand(
 	const platform = options.platform ?? "linux/amd64";
 	const buildCmd = [
 		"build",
+		"--load",
 		"-t",
 		options.tag,
 		"--platform",
@@ -70,7 +72,7 @@ export function dockerBuild(
 			resolve();
 		} else if (!errorHandled) {
 			errorHandled = true;
-			reject(new Error(`Docker build exited with code: ${code}`));
+			reject(new UserError(`Docker build exited with code: ${code}`));
 		}
 	});
 	child.on("error", (err) => {

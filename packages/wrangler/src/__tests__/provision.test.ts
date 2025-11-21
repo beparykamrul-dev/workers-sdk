@@ -1,3 +1,5 @@
+import { rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { http, HttpResponse } from "msw";
 import { mockAccountId, mockApiToken } from "./helpers/mock-account-id";
 import { mockConsoleMethods } from "./helpers/mock-console";
@@ -8,6 +10,7 @@ import {
 	mockListKVNamespacesRequest,
 } from "./helpers/mock-kv";
 import { mockUploadWorkerRequest } from "./helpers/mock-upload-worker";
+import { mockGetSettings } from "./helpers/mock-worker-settings";
 import { mockSubDomainRequest } from "./helpers/mock-workers-subdomain";
 import {
 	createFetchResult,
@@ -18,11 +21,13 @@ import { mswListNewDeploymentsLatestFull } from "./helpers/msw/handlers/versions
 import { runInTempDir } from "./helpers/run-in-tmp";
 import { runWrangler } from "./helpers/run-wrangler";
 import { writeWorkerSource } from "./helpers/write-worker-source";
-import { writeWranglerConfig } from "./helpers/write-wrangler-config";
+import {
+	writeRedirectedWranglerConfig,
+	writeWranglerConfig,
+} from "./helpers/write-wrangler-config";
 import type { DatabaseInfo } from "../d1/types";
-import type { Settings } from "../deployment-bundle/bindings";
 
-describe("--x-provision", () => {
+describe("resource provisioning", () => {
 	const std = mockConsoleMethods();
 	mockAccountId();
 	mockApiToken();
@@ -87,9 +92,12 @@ describe("--x-provision", () => {
 			],
 		});
 
-		await runWrangler("deploy --x-provision --x-auto-create=false");
+		await runWrangler("deploy --x-auto-create=false");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding                 Resource
@@ -170,12 +178,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding        Resource
 				env.KV         KV Namespace
 				env.D1         D1 Database
@@ -191,6 +202,7 @@ describe("--x-provision", () => {
 				Provisioning R2 (R2 Bucket)...
 				✨ R2 provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -287,12 +299,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding        Resource
 				env.KV         KV Namespace
 				env.D1         D1 Database
@@ -308,6 +323,7 @@ describe("--x-provision", () => {
 				Provisioning R2 (R2 Bucket)...
 				✨ R2 provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -414,12 +430,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding        Resource
 				env.KV         KV Namespace
 				env.D1         D1 Database
@@ -438,6 +457,7 @@ describe("--x-provision", () => {
 				🌀 Creating new R2 Bucket \\"new-r2\\"...
 				✨ R2 provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -454,6 +474,343 @@ describe("--x-provision", () => {
 			`);
 			expect(std.err).toMatchInlineSnapshot(`""`);
 			expect(std.warn).toMatchInlineSnapshot(`""`);
+
+			// IDs should be written back to the config file
+			expect(await readFile("wrangler.toml", "utf-8")).toMatchInlineSnapshot(`
+				"compatibility_date = \\"2022-01-12\\"
+				name = \\"test-name\\"
+				main = \\"index.js\\"
+
+				[[kv_namespaces]]
+				binding = \\"KV\\"
+				id = \\"new-kv-id\\"
+
+				[[r2_buckets]]
+				binding = \\"R2\\"
+				bucket_name = \\"new-r2\\"
+
+				[[d1_databases]]
+				binding = \\"D1\\"
+				database_id = \\"new-d1-id\\"
+				"
+			`);
+		});
+
+		it("can provision KV, R2 and D1 bindings with new resources w/ redirected config", async () => {
+			writeRedirectedWranglerConfig({
+				main: "../index.js",
+				compatibility_flags: ["nodejs_compat"],
+				kv_namespaces: [{ binding: "KV" }],
+				r2_buckets: [{ binding: "R2" }],
+				d1_databases: [{ binding: "D1" }],
+			});
+			mockGetSettings();
+			mockListKVNamespacesRequest({
+				title: "test-kv",
+				id: "existing-kv-id",
+			});
+			msw.use(
+				http.get("*/accounts/:accountId/d1/database", async () => {
+					return HttpResponse.json(
+						createFetchResult([
+							{
+								name: "db-name",
+								uuid: "existing-d1-id",
+							},
+						])
+					);
+				}),
+				http.get("*/accounts/:accountId/r2/buckets", async () => {
+					return HttpResponse.json(
+						createFetchResult({
+							buckets: [
+								{
+									name: "existing-bucket-name",
+								},
+							],
+						})
+					);
+				})
+			);
+
+			mockSelect({
+				text: "Would you like to connect an existing KV Namespace or create a new one?",
+				result: "__WRANGLER_INTERNAL_NEW",
+			});
+			mockPrompt({
+				text: "Enter a name for your new KV Namespace",
+				result: "new-kv",
+			});
+			mockCreateKVNamespace({
+				assertTitle: "new-kv",
+				resultId: "new-kv-id",
+			});
+
+			mockSelect({
+				text: "Would you like to connect an existing D1 Database or create a new one?",
+				result: "__WRANGLER_INTERNAL_NEW",
+			});
+			mockPrompt({
+				text: "Enter a name for your new D1 Database",
+				result: "new-d1",
+			});
+			mockCreateD1Database({
+				assertName: "new-d1",
+				resultId: "new-d1-id",
+			});
+
+			mockSelect({
+				text: "Would you like to connect an existing R2 Bucket or create a new one?",
+				result: "__WRANGLER_INTERNAL_NEW",
+			});
+			mockPrompt({
+				text: "Enter a name for your new R2 Bucket",
+				result: "new-r2",
+			});
+			mockCreateR2Bucket({
+				assertBucketName: "new-r2",
+			});
+
+			mockUploadWorkerRequest({
+				expectedBindings: [
+					{
+						name: "KV",
+						type: "kv_namespace",
+						namespace_id: "new-kv-id",
+					},
+					{
+						name: "R2",
+						type: "r2_bucket",
+						bucket_name: "new-r2",
+					},
+					{
+						name: "D1",
+						type: "d1",
+						id: "new-d1-id",
+					},
+				],
+			});
+
+			await runWrangler("deploy --x-auto-create=false");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+
+				Experimental: The following bindings need to be provisioned:
+				Binding        Resource
+				env.KV         KV Namespace
+				env.D1         D1 Database
+				env.R2         R2 Bucket
+
+
+				Provisioning KV (KV Namespace)...
+				🌀 Creating new KV Namespace \\"new-kv\\"...
+				✨ KV provisioned 🎉
+
+				Provisioning D1 (D1 Database)...
+				🌀 Creating new D1 Database \\"new-d1\\"...
+				✨ D1 provisioned 🎉
+
+				Provisioning R2 (R2 Bucket)...
+				🌀 Creating new R2 Bucket \\"new-r2\\"...
+				✨ R2 provisioned 🎉
+
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
+				🎉 All resources provisioned, continuing with deployment...
+
+				Worker Startup Time: 100 ms
+				Your Worker has access to the following bindings:
+				Binding                 Resource
+				env.KV (new-kv-id)      KV Namespace
+				env.D1 (new-d1-id)      D1 Database
+				env.R2 (new-r2)         R2 Bucket
+
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`""`);
+
+			// IDs should be written back to the user config file
+			expect(await readFile("wrangler.toml", "utf-8")).toMatchInlineSnapshot(`
+				"compatibility_date = \\"2022-01-12\\"
+				name = \\"test-name\\"
+				main = \\"index.js\\"
+
+				[[kv_namespaces]]
+				binding = \\"KV\\"
+				id = \\"new-kv-id\\"
+
+				[[r2_buckets]]
+				binding = \\"R2\\"
+				bucket_name = \\"new-r2\\"
+
+				[[d1_databases]]
+				binding = \\"D1\\"
+				database_id = \\"new-d1-id\\"
+				"
+			`);
+
+			rmSync(".wrangler/deploy/config.json");
+		});
+
+		it("can inject additional bindings in redirected config that aren't written back to disk", async () => {
+			writeRedirectedWranglerConfig({
+				main: "../index.js",
+				compatibility_flags: ["nodejs_compat"],
+				kv_namespaces: [{ binding: "KV" }, { binding: "PLATFORM_KV" }],
+				r2_buckets: [{ binding: "R2" }],
+				d1_databases: [{ binding: "D1" }],
+			});
+			mockGetSettings();
+			mockListKVNamespacesRequest({
+				title: "test-kv",
+				id: "existing-kv-id",
+			});
+			msw.use(
+				http.get("*/accounts/:accountId/d1/database", async () => {
+					return HttpResponse.json(
+						createFetchResult([
+							{
+								name: "db-name",
+								uuid: "existing-d1-id",
+							},
+						])
+					);
+				}),
+				http.get("*/accounts/:accountId/r2/buckets", async () => {
+					return HttpResponse.json(
+						createFetchResult({
+							buckets: [
+								{
+									name: "existing-bucket-name",
+								},
+							],
+						})
+					);
+				})
+			);
+			mockCreateKVNamespace({
+				assertTitle: "test-name-platform-kv",
+				resultId: "test-name-platform-kv-id",
+			});
+
+			mockCreateKVNamespace({
+				assertTitle: "test-name-kv",
+				resultId: "test-name-kv-id",
+			});
+
+			mockCreateD1Database({
+				assertName: "test-name-d1",
+				resultId: "test-name-d1-id",
+			});
+
+			mockCreateR2Bucket({
+				assertBucketName: "test-name-r2",
+			});
+
+			mockUploadWorkerRequest({
+				expectedBindings: [
+					{
+						name: "KV",
+						type: "kv_namespace",
+						namespace_id: "test-name-kv-id",
+					},
+					{
+						name: "PLATFORM_KV",
+						type: "kv_namespace",
+						namespace_id: "test-name-platform-kv-id",
+					},
+					{
+						name: "R2",
+						type: "r2_bucket",
+						bucket_name: "test-name-r2",
+					},
+					{
+						name: "D1",
+						type: "d1",
+						id: "test-name-d1-id",
+					},
+				],
+			});
+
+			await runWrangler("deploy");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+
+				Experimental: The following bindings need to be provisioned:
+				Binding                 Resource
+				env.KV                  KV Namespace
+				env.PLATFORM_KV         KV Namespace
+				env.D1                  D1 Database
+				env.R2                  R2 Bucket
+
+
+				Provisioning KV (KV Namespace)...
+				🌀 Creating new KV Namespace \\"test-name-kv\\"...
+				✨ KV provisioned 🎉
+
+				Provisioning PLATFORM_KV (KV Namespace)...
+				🌀 Creating new KV Namespace \\"test-name-platform-kv\\"...
+				✨ PLATFORM_KV provisioned 🎉
+
+				Provisioning D1 (D1 Database)...
+				🌀 Creating new D1 Database \\"test-name-d1\\"...
+				✨ D1 provisioned 🎉
+
+				Provisioning R2 (R2 Bucket)...
+				🌀 Creating new R2 Bucket \\"test-name-r2\\"...
+				✨ R2 provisioned 🎉
+
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
+				🎉 All resources provisioned, continuing with deployment...
+
+				Worker Startup Time: 100 ms
+				Your Worker has access to the following bindings:
+				Binding                                         Resource
+				env.KV (test-name-kv-id)                        KV Namespace
+				env.PLATFORM_KV (test-name-platform-kv-id)      KV Namespace
+				env.D1 (test-name-d1-id)                        D1 Database
+				env.R2 (test-name-r2)                           R2 Bucket
+
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`""`);
+
+			// IDs should be written back to the user config file, except the injected PLATFORM_KV one
+			expect(await readFile("wrangler.toml", "utf-8")).toMatchInlineSnapshot(`
+				"compatibility_date = \\"2022-01-12\\"
+				name = \\"test-name\\"
+				main = \\"index.js\\"
+
+				[[kv_namespaces]]
+				binding = \\"KV\\"
+				id = \\"test-name-kv-id\\"
+
+				[[r2_buckets]]
+				binding = \\"R2\\"
+				bucket_name = \\"test-name-r2\\"
+
+				[[d1_databases]]
+				binding = \\"D1\\"
+				database_id = \\"test-name-d1-id\\"
+				"
+			`);
+
+			rmSync(".wrangler/deploy/config.json");
 		});
 
 		it("can prefill d1 database name from config file if provided", async () => {
@@ -492,12 +849,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding        Resource
 				env.D1         D1 Database
 
@@ -507,6 +867,7 @@ describe("--x-provision", () => {
 				🌀 Creating new D1 Database \\"prefilled-d1-name\\"...
 				✨ D1 provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -549,9 +910,12 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                 Resource
@@ -614,12 +978,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding        Resource
 				env.D1         D1 Database
 
@@ -629,6 +996,7 @@ describe("--x-provision", () => {
 				🌀 Creating new D1 Database \\"new-d1-name\\"...
 				✨ D1 provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -689,12 +1057,15 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding            Resource
 				env.BUCKET         R2 Bucket
 
@@ -704,6 +1075,7 @@ describe("--x-provision", () => {
 				🌀 Creating new R2 Bucket \\"prefilled-r2-name\\"...
 				✨ BUCKET provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -757,10 +1129,13 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision --x-auto-create=false");
+			await runWrangler("deploy --x-auto-create=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                     Resource
@@ -802,10 +1177,13 @@ describe("--x-provision", () => {
 				],
 			});
 
-			await runWrangler("deploy --x-provision");
+			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                             Resource
@@ -875,12 +1253,15 @@ describe("--x-provision", () => {
 				assertBucketName: "existing-bucket-name",
 			});
 
-			await runWrangler("deploy --x-provision");
+			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 
-				The following bindings need to be provisioned:
+				Experimental: The following bindings need to be provisioned:
 				Binding            Resource
 				env.BUCKET         R2 Bucket
 
@@ -890,6 +1271,7 @@ describe("--x-provision", () => {
 				🌀 Creating new R2 Bucket \\"existing-bucket-name\\"...
 				✨ BUCKET provisioned 🎉
 
+				Your Worker was deployed with provisioned resources. We've written the IDs of these resources to your config file, which you can choose to save or discard. Either way future deploys will continue to work.
 				🎉 All resources provisioned, continuing with deployment...
 
 				Worker Startup Time: 100 ms
@@ -914,47 +1296,11 @@ describe("--x-provision", () => {
 			legacy_env: false,
 			kv_namespaces: [{ binding: "KV" }],
 		});
-		await expect(
-			runWrangler("deploy --x-provision --x-auto-create=false")
-		).rejects.toThrow(
+		await expect(runWrangler("deploy --x-auto-create=false")).rejects.toThrow(
 			"Provisioning resources is not supported with a service environment"
 		);
 	});
 });
-
-function mockGetSettings(
-	options: {
-		result?: Settings;
-		assertAccountId?: string;
-		assertScriptName?: string;
-	} = {}
-) {
-	msw.use(
-		http.get(
-			"*/accounts/:accountId/workers/scripts/:scriptName/settings",
-			async ({ params }) => {
-				if (options.assertAccountId) {
-					expect(params.accountId).toEqual(options.assertAccountId);
-				}
-
-				if (options.assertScriptName) {
-					expect(params.scriptName).toEqual(options.assertScriptName);
-				}
-
-				if (!options.result) {
-					return new Response(null, { status: 404 });
-				}
-
-				return HttpResponse.json({
-					success: true,
-					errors: [],
-					messages: [],
-					result: options.result,
-				});
-			}
-		)
-	);
-}
 
 function mockCreateD1Database(
 	options: {

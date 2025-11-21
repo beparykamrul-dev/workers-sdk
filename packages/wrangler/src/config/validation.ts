@@ -1,11 +1,14 @@
 import assert from "node:assert";
 import path from "node:path";
 import { isDockerfile } from "@cloudflare/containers-shared";
+import { isValidWorkflowName } from "@cloudflare/workflows-shared/src/lib/validators";
 import { dedent } from "ts-dedent";
 import { UserError } from "../errors";
 import { getFlag } from "../experimental-flags";
 import { bucketFormatMessage, isValidR2BucketName } from "../r2/helpers";
 import { friendlyBindingNames } from "../utils/print-bindings";
+import { workflowNameFormatMessage } from "../workflows/utils";
+import { isRedirectedRawConfig } from "./config-helpers";
 import { Diagnostics } from "./diagnostics";
 import {
 	all,
@@ -15,7 +18,7 @@ import {
 	getBindingNames,
 	hasProperty,
 	inheritable,
-	inheritableInLegacyEnvironments,
+	inheritableInWranglerEnvironments,
 	isBoolean,
 	isMutuallyExclusiveWith,
 	isOneOf,
@@ -63,6 +66,17 @@ export type NormalizeAndValidateConfigArgs = {
 
 const ENGLISH = new Intl.ListFormat("en-US");
 
+const ALLOWED_INSTANCE_TYPES = [
+	"lite",
+	"basic",
+	"standard-1",
+	"standard-2",
+	"standard-3",
+	"standard-4",
+	"dev", // legacy
+	"standard", // legacy
+];
+
 export function isPagesConfig(rawConfig: RawConfig): boolean {
 	return rawConfig.pages_build_output_dir !== undefined;
 }
@@ -79,13 +93,15 @@ export function isPagesConfig(rawConfig: RawConfig): boolean {
  * @param configPath The path to the config file
  * @param userConfigPath
  * @param args
+ * @param preserveOriginalMain
  * @returns The normalized `config` and `diagnostics` message
  */
 export function normalizeAndValidateConfig(
 	rawConfig: RawConfig,
 	configPath: string | undefined,
 	userConfigPath: string | undefined,
-	args: NormalizeAndValidateConfigArgs
+	args: NormalizeAndValidateConfigArgs,
+	preserveOriginalMain = false
 ): {
 	config: Config;
 	diagnostics: Diagnostics;
@@ -137,16 +153,22 @@ export function normalizeAndValidateConfig(
 		"string"
 	);
 
-	// TODO: set the default to false to turn on service environments as the default
-	const isLegacyEnv =
-		typeof args["legacy-env"] === "boolean"
-			? args["legacy-env"]
-			: rawConfig.legacy_env ?? true;
+	/**
+	 * Legacy env refers to wrangler environments, which are not actually legacy in any way.
+	 * This is opposed to service environments, which are deprecated.
+	 * Unfortunately legacy-env is a public facing arg and config option, so we have to leave the name.
+	 * However we can change the internal handling to be less confusing.
+	 */
 
-	// TODO: remove this once service environments goes GA.
-	if (!isLegacyEnv) {
+	const useServiceEnvironments = !(
+		args["legacy-env"] ??
+		rawConfig.legacy_env ??
+		true
+	);
+
+	if (useServiceEnvironments) {
 		diagnostics.warnings.push(
-			"Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
+			"Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
 		);
 	}
 
@@ -158,10 +180,15 @@ export function normalizeAndValidateConfig(
 		diagnostics,
 		configPath,
 		rawConfig,
-		isDispatchNamespace
+		isDispatchNamespace,
+		preserveOriginalMain
 	);
 
-	const isRedirectedConfig = configPath && configPath !== userConfigPath;
+	const isRedirectedConfig = isRedirectedRawConfig(
+		rawConfig,
+		configPath,
+		userConfigPath
+	);
 
 	const definedEnvironments = Object.keys(rawConfig.env ?? {});
 
@@ -223,9 +250,10 @@ export function normalizeAndValidateConfig(
 					configPath,
 					rawEnv,
 					isDispatchNamespace,
+					preserveOriginalMain,
 					envName,
 					topLevelEnv,
-					isLegacyEnv,
+					useServiceEnvironments,
 					rawConfig
 				);
 				diagnostics.addChild(envDiagnostics);
@@ -235,9 +263,10 @@ export function normalizeAndValidateConfig(
 					configPath,
 					topLevelEnv, // in this case reuse the topLevelEnv to ensure that nonInherited fields are not removed
 					isDispatchNamespace,
+					preserveOriginalMain,
 					envName,
 					topLevelEnv,
-					isLegacyEnv,
+					useServiceEnvironments,
 					rawConfig
 				);
 				const envNames = rawConfig.env
@@ -268,12 +297,19 @@ export function normalizeAndValidateConfig(
 	const config: Config = {
 		configPath,
 		userConfigPath,
-		topLevelName: rawConfig.name,
+		topLevelName: isRedirectedConfig ? rawConfig.topLevelName : rawConfig.name,
+		definedEnvironments: isRedirectedConfig
+			? rawConfig.definedEnvironments
+			: definedEnvironments,
+		targetEnvironment: isRedirectedConfig
+			? rawConfig.targetEnvironment
+			: envName,
 		pages_build_output_dir: normalizeAndValidatePagesBuildOutputDir(
 			configPath,
 			rawConfig.pages_build_output_dir
 		),
-		legacy_env: isLegacyEnv,
+		/** Legacy_env is wrangler environments, as opposed to service environments. Wrangler environments is not legacy.  */
+		legacy_env: !useServiceEnvironments,
 		send_metrics: rawConfig.send_metrics,
 		keep_vars: rawConfig.keep_vars,
 		...activeEnv,
@@ -978,7 +1014,8 @@ function normalizeAndValidateEnvironment(
 	diagnostics: Diagnostics,
 	configPath: string | undefined,
 	topLevelEnv: RawEnvironment,
-	isDispatchNamespace: boolean
+	isDispatchNamespace: boolean,
+	preserveOriginalMain: boolean
 ): Environment;
 /**
  * Validate the named environment configuration and return the normalized values.
@@ -988,32 +1025,21 @@ function normalizeAndValidateEnvironment(
 	configPath: string | undefined,
 	rawEnv: RawEnvironment,
 	isDispatchNamespace: boolean,
+	preserveOriginalMain: boolean,
 	envName: string,
 	topLevelEnv: Environment,
-	isLegacyEnv: boolean,
+	useServiceEnvironments: boolean,
 	rawConfig: RawConfig
 ): Environment;
-/**
- * Validate the named environment configuration and return the normalized values.
- */
 function normalizeAndValidateEnvironment(
 	diagnostics: Diagnostics,
 	configPath: string | undefined,
 	rawEnv: RawEnvironment,
 	isDispatchNamespace: boolean,
-	envName?: string,
-	topLevelEnv?: Environment,
-	isLegacyEnv?: boolean,
-	rawConfig?: RawConfig
-): Environment;
-function normalizeAndValidateEnvironment(
-	diagnostics: Diagnostics,
-	configPath: string | undefined,
-	rawEnv: RawEnvironment,
-	isDispatchNamespace: boolean,
+	preserveOriginalMain: boolean,
 	envName = "top level",
 	topLevelEnv?: Environment | undefined,
-	isLegacyEnv?: boolean,
+	useServiceEnvironments?: boolean,
 	rawConfig?: RawConfig | undefined
 ): Environment {
 	deprecated(
@@ -1031,9 +1057,9 @@ function normalizeAndValidateEnvironment(
 
 	const route = normalizeAndValidateRoute(diagnostics, topLevelEnv, rawEnv);
 
-	const account_id = inheritableInLegacyEnvironments(
+	const account_id = inheritableInWranglerEnvironments(
 		diagnostics,
-		isLegacyEnv,
+		useServiceEnvironments,
 		topLevelEnv,
 		mutateEmptyStringAccountIDValue(diagnostics, rawEnv),
 		"account_id",
@@ -1059,7 +1085,7 @@ function normalizeAndValidateEnvironment(
 		rawEnv,
 		"preview_urls",
 		isBoolean,
-		true
+		undefined
 	);
 
 	const build = normalizeAndValidateBuild(
@@ -1111,9 +1137,9 @@ function normalizeAndValidateEnvironment(
 			configPath
 		),
 		rules: validateAndNormalizeRules(diagnostics, topLevelEnv, rawEnv, envName),
-		name: inheritableInLegacyEnvironments(
+		name: inheritableInWranglerEnvironments(
 			diagnostics,
-			isLegacyEnv,
+			useServiceEnvironments,
 			topLevelEnv,
 			rawEnv,
 			"name",
@@ -1121,10 +1147,26 @@ function normalizeAndValidateEnvironment(
 			appendEnvName(envName),
 			undefined
 		),
-		main: normalizeAndValidateMainField(
-			configPath,
-			inheritable(diagnostics, topLevelEnv, rawEnv, "main", isString, undefined)
-		),
+		main: preserveOriginalMain
+			? inheritable(
+					diagnostics,
+					topLevelEnv,
+					rawEnv,
+					"main",
+					isString,
+					undefined
+				)
+			: normalizeAndValidateMainField(
+					configPath,
+					inheritable(
+						diagnostics,
+						topLevelEnv,
+						rawEnv,
+						"main",
+						isString,
+						undefined
+					)
+				),
 		find_additional_modules: inheritable(
 			diagnostics,
 			topLevelEnv,
@@ -1402,6 +1444,16 @@ function normalizeAndValidateEnvironment(
 			validateNamedSimpleBinding(envName),
 			undefined
 		),
+		media: notInheritable(
+			diagnostics,
+			topLevelEnv,
+			rawConfig,
+			rawEnv,
+			envName,
+			"media",
+			validateNamedSimpleBinding(envName),
+			undefined
+		),
 		pipelines: notInheritable(
 			diagnostics,
 			topLevelEnv,
@@ -1430,6 +1482,36 @@ function normalizeAndValidateEnvironment(
 			envName,
 			"unsafe_hello_world",
 			validateBindingArray(envName, validateHelloWorldBinding),
+			[]
+		),
+		worker_loaders: notInheritable(
+			diagnostics,
+			topLevelEnv,
+			rawConfig,
+			rawEnv,
+			envName,
+			"worker_loaders",
+			validateBindingArray(envName, validateWorkerLoaderBinding),
+			[]
+		),
+		ratelimits: notInheritable(
+			diagnostics,
+			topLevelEnv,
+			rawConfig,
+			rawEnv,
+			envName,
+			"ratelimits",
+			validateBindingArray(envName, validateRateLimitBinding),
+			[]
+		),
+		vpc_services: notInheritable(
+			diagnostics,
+			topLevelEnv,
+			rawConfig,
+			rawEnv,
+			envName,
+			"vpc_services",
+			validateBindingArray(envName, validateVpcServiceBinding),
 			[]
 		),
 		version_metadata: notInheritable(
@@ -1515,6 +1597,14 @@ function normalizeAndValidateEnvironment(
 			"compliance_region",
 			isOneOf("public", "fedramp_high"),
 			undefined
+		),
+		python_modules: inheritable(
+			diagnostics,
+			topLevelEnv,
+			rawEnv,
+			"python_modules",
+			validatePythonModules,
+			{ exclude: ["**/*.pyc"] }
 		),
 	};
 
@@ -2030,9 +2120,9 @@ const validateWorkflowBinding: ValidatorFn = (diagnostics, field, value) => {
 			)}.`
 		);
 		isValid = false;
-	} else if (value.name.length > 64) {
+	} else if (!isValidWorkflowName(value.name)) {
 		diagnostics.errors.push(
-			`"${field}" binding "name" field must be 64 characters or less, but got ${value.name.length} characters.`
+			`"${field}" binding "name" field is invalid. ${workflowNameFormatMessage}`
 		);
 		isValid = false;
 	}
@@ -2055,9 +2145,9 @@ const validateWorkflowBinding: ValidatorFn = (diagnostics, field, value) => {
 		isValid = false;
 	}
 
-	if (!isOptionalProperty(value, "experimental_remote", "boolean")) {
+	if (!isOptionalProperty(value, "remote", "boolean")) {
 		diagnostics.errors.push(
-			`"${field}" bindings should, optionally, have a boolean "experimental_remote" field but got ${JSON.stringify(
+			`"${field}" bindings should, optionally, have a boolean "remote" field but got ${JSON.stringify(
 				value
 			)}.`
 		);
@@ -2069,7 +2159,7 @@ const validateWorkflowBinding: ValidatorFn = (diagnostics, field, value) => {
 		"name",
 		"class_name",
 		"script_name",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -2258,7 +2348,7 @@ const validateNamedSimpleBinding =
 
 		validateAdditionalProperties(diagnostics, field, Object.keys(value), [
 			"binding",
-			"experimental_remote",
+			"remote",
 		]);
 
 		return isValid;
@@ -2353,6 +2443,9 @@ const validateUnsafeBinding: ValidatorFn = (diagnostics, field, value) => {
 			"logfwdr",
 			"mtls_certificate",
 			"pipeline",
+			"worker_loader",
+			"vpc_service",
+			"media",
 		];
 
 		if (safeBindings.includes(value.type)) {
@@ -2709,6 +2802,7 @@ function validateContainerApp(
 					"instance_type",
 					"configuration",
 					"constraints",
+					"affinities",
 					"rollout_step_percentage",
 					"rollout_kind",
 					"durable_objects",
@@ -2728,7 +2822,7 @@ function validateContainerApp(
 			// representing a predefined instance type or (2) an object that optionally defines vcpu,
 			// memory, and disk.
 			//
-			// If an instance type is not set, a 'dev' instance type will be used. If a custom instance
+			// If an instance type is not set, a 'lite' instance type will be used. If a custom instance
 			// type doesn't set a value, that value will default to the corresponding value in a 'dev'
 			// instance type
 			if (typeof containerAppOptional.instance_type === "string") {
@@ -2739,8 +2833,18 @@ function validateContainerApp(
 					"instance_type",
 					containerAppOptional.instance_type,
 					"string",
-					["dev", "basic", "standard"]
+					ALLOWED_INSTANCE_TYPES
 				);
+				if (containerAppOptional.instance_type === "dev") {
+					diagnostics.warnings.push(
+						`The "dev" instance_type has been renamed to "lite" and will be removed in a subsequent version. Please update your configuration to use "lite" instead.`
+					);
+				}
+				if (containerAppOptional.instance_type === "standard") {
+					diagnostics.warnings.push(
+						`The "standard" instance_type has been renamed to "standard-1" and will be removed in a subsequent version. Please update your configuration to use "standard-1" instead.`
+					);
+				}
 			} else if (
 				validateOptionalProperty(
 					diagnostics,
@@ -2814,10 +2918,10 @@ const validateCloudchamberConfig: ValidatorFn = (diagnostics, field, value) => {
 	if ("instance_type" in value && value.instance_type !== undefined) {
 		if (
 			typeof value.instance_type !== "string" ||
-			!["dev", "basic", "standard"].includes(value.instance_type)
+			!ALLOWED_INSTANCE_TYPES.includes(value.instance_type)
 		) {
 			diagnostics.errors.push(
-				`"instance_type" should be one of 'dev', 'basic', or 'standard', but got ${value.instance_type}`
+				`"instance_type" should be one of 'lite', 'basic', 'standard-1', 'standard-2', 'standard-3', or 'standard-4', but got ${value.instance_type}`
 			);
 		}
 
@@ -2882,7 +2986,7 @@ const validateKVBinding: ValidatorFn = (diagnostics, field, value) => {
 		"binding",
 		"id",
 		"preview_id",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -2923,6 +3027,14 @@ const validateSendEmailBinding: ValidatorFn = (diagnostics, field, value) => {
 		);
 		isValid = false;
 	}
+	if (!isOptionalProperty(value, "allowed_sender_addresses", "object")) {
+		diagnostics.errors.push(
+			`"${field}" bindings should, optionally, have a []string "allowed_sender_addresses" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
 	if (
 		"destination_address" in value &&
 		"allowed_destination_addresses" in value
@@ -2938,11 +3050,12 @@ const validateSendEmailBinding: ValidatorFn = (diagnostics, field, value) => {
 	}
 
 	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
+		"allowed_sender_addresses",
 		"allowed_destination_addresses",
 		"destination_address",
 		"name",
 		"binding",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -2961,7 +3074,7 @@ const validateQueueBinding: ValidatorFn = (diagnostics, field, value) => {
 			"binding",
 			"queue",
 			"delivery_delay",
-			"experimental_remote",
+			"remote",
 		])
 	) {
 		return false;
@@ -3093,7 +3206,7 @@ const validateR2Binding: ValidatorFn = (diagnostics, field, value) => {
 		"bucket_name",
 		"preview_bucket_name",
 		"jurisdiction",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -3154,7 +3267,7 @@ const validateD1Binding: ValidatorFn = (diagnostics, field, value) => {
 		"migrations_dir",
 		"migrations_table",
 		"preview_database_id",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -3193,7 +3306,7 @@ const validateVectorizeBinding: ValidatorFn = (diagnostics, field, value) => {
 	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
 		"binding",
 		"index_name",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -3231,6 +3344,43 @@ const validateHyperdriveBinding: ValidatorFn = (diagnostics, field, value) => {
 		"binding",
 		"id",
 		"localConnectionString",
+	]);
+
+	return isValid;
+};
+
+const validateVpcServiceBinding: ValidatorFn = (diagnostics, field, value) => {
+	if (typeof value !== "object" || value === null) {
+		diagnostics.errors.push(
+			`"vpc_services" bindings should be objects, but got ${JSON.stringify(
+				value
+			)}`
+		);
+		return false;
+	}
+	let isValid = true;
+	// VPC service bindings must have a binding and a service_id.
+	if (!isRequiredProperty(value, "binding", "string")) {
+		diagnostics.errors.push(
+			`"${field}" bindings should have a string "binding" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
+	if (!isRequiredProperty(value, "service_id", "string")) {
+		diagnostics.errors.push(
+			`"${field}" bindings must have a "service_id" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
+
+	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
+		"binding",
+		"service_id",
+		"remote",
 	]);
 
 	return isValid;
@@ -3557,7 +3707,7 @@ const validateMTlsCertificateBinding: ValidatorFn = (
 	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
 		"binding",
 		"certificate_id",
-		"experimental_remote",
+		"remote",
 	]);
 
 	if (!isRemoteValid(value, field, diagnostics)) {
@@ -3738,7 +3888,7 @@ const validatePipelineBinding: ValidatorFn = (diagnostics, field, value) => {
 	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
 		"binding",
 		"pipeline",
-		"experimental_remote",
+		"remote",
 	]);
 
 	return isValid;
@@ -3820,6 +3970,112 @@ const validateHelloWorldBinding: ValidatorFn = (diagnostics, field, value) => {
 	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
 		"binding",
 		"enable_timer",
+	]);
+
+	return isValid;
+};
+
+const validateWorkerLoaderBinding: ValidatorFn = (
+	diagnostics,
+	field,
+	value
+) => {
+	if (typeof value !== "object" || value === null) {
+		diagnostics.errors.push(
+			`"worker_loader" bindings should be objects, but got ${JSON.stringify(value)}`
+		);
+		return false;
+	}
+	let isValid = true;
+	if (!isRequiredProperty(value, "binding", "string")) {
+		diagnostics.errors.push(
+			`"${field}" bindings must have a string "binding" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
+
+	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
+		"binding",
+	]);
+
+	return isValid;
+};
+
+const validateRateLimitBinding: ValidatorFn = (diagnostics, field, value) => {
+	if (typeof value !== "object" || value === null) {
+		diagnostics.errors.push(
+			`"ratelimits" bindings should be objects, but got ${JSON.stringify(value)}`
+		);
+		return false;
+	}
+	let isValid = true;
+	if (!isRequiredProperty(value, "name", "string")) {
+		diagnostics.errors.push(
+			`"${field}" bindings must have a string "name" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
+	if (!isRequiredProperty(value, "namespace_id", "string")) {
+		diagnostics.errors.push(
+			`"${field}" bindings must have a string "namespace_id" field but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	}
+
+	if (
+		!hasProperty(value, "simple") ||
+		typeof value.simple !== "object" ||
+		value.simple === null
+	) {
+		diagnostics.errors.push(
+			`"${field}" bindings must have a "simple" configuration object but got ${JSON.stringify(
+				value
+			)}.`
+		);
+		isValid = false;
+	} else {
+		if (!isRequiredProperty(value.simple, "limit", "number")) {
+			diagnostics.errors.push(
+				`"${field}" bindings "simple.limit" must be a number but got ${JSON.stringify(
+					value.simple
+				)}.`
+			);
+			isValid = false;
+		}
+		if (!isRequiredProperty(value.simple, "period", "number")) {
+			diagnostics.errors.push(
+				`"${field}" bindings "simple.period" is required and must be a number but got ${JSON.stringify(
+					value.simple
+				)}.`
+			);
+			isValid = false;
+		} else if (![10, 60].includes(value.simple.period)) {
+			diagnostics.errors.push(
+				`"${field}" bindings "simple.period" must be either 10 or 60 but got ${JSON.stringify(
+					value.simple.period
+				)}.`
+			);
+			isValid = false;
+		}
+
+		validateAdditionalProperties(
+			diagnostics,
+			`${field}.simple`,
+			Object.keys(value.simple),
+			["limit", "period"]
+		);
+	}
+
+	validateAdditionalProperties(diagnostics, field, Object.keys(value), [
+		"name",
+		"namespace_id",
+		"simple",
 	]);
 
 	return isValid;
@@ -3987,7 +4243,7 @@ const validateObservability: ValidatorFn = (diagnostics, field, value) => {
 	let isValid = true;
 
 	/**
-	 * One of observability.enabled or observability.logs.enabled must be defined
+	 * One of observability.enabled, observability.logs.enabled, observability.traces.enabled must be defined
 	 */
 	isValid =
 		validateAtLeastOnePropertyRequired(diagnostics, field, [
@@ -3999,6 +4255,11 @@ const validateObservability: ValidatorFn = (diagnostics, field, value) => {
 			{
 				key: "logs.enabled",
 				value: val.logs?.enabled,
+				type: "boolean",
+			},
+			{
+				key: "traces.enabled",
+				value: val.traces?.enabled,
 				type: "boolean",
 			},
 		]) && isValid;
@@ -4017,10 +4278,20 @@ const validateObservability: ValidatorFn = (diagnostics, field, value) => {
 		isValid;
 
 	isValid =
+		validateOptionalProperty(
+			diagnostics,
+			field,
+			"traces",
+			val.traces,
+			"object"
+		) && isValid;
+
+	isValid =
 		validateAdditionalProperties(diagnostics, field, Object.keys(val), [
 			"enabled",
 			"head_sampling_rate",
 			"logs",
+			"traces",
 		]) && isValid;
 
 	/**
@@ -4055,11 +4326,60 @@ const validateObservability: ValidatorFn = (diagnostics, field, value) => {
 			) && isValid;
 
 		isValid =
+			validateOptionalTypedArray(
+				diagnostics,
+				"logs.destinations",
+				val.logs?.destinations,
+				"string"
+			) && isValid;
+
+		isValid =
 			validateAdditionalProperties(diagnostics, field, Object.keys(val.logs), [
 				"enabled",
 				"head_sampling_rate",
 				"invocation_logs",
+				"destinations",
+				"persist",
 			]) && isValid;
+	}
+
+	/**
+	 * Validate the optional nested traces configuration
+	 */
+	if (typeof val.traces === "object") {
+		isValid =
+			validateOptionalProperty(
+				diagnostics,
+				field,
+				"traces.enabled",
+				val.traces.enabled,
+				"boolean"
+			) && isValid;
+
+		isValid =
+			validateOptionalProperty(
+				diagnostics,
+				field,
+				"traces.head_sampling_rate",
+				val.traces.head_sampling_rate,
+				"number"
+			) && isValid;
+
+		isValid =
+			validateOptionalTypedArray(
+				diagnostics,
+				"traces.destinations",
+				val.traces?.destinations,
+				"string"
+			) && isValid;
+
+		isValid =
+			validateAdditionalProperties(
+				diagnostics,
+				field,
+				Object.keys(val.traces),
+				["enabled", "head_sampling_rate", "destinations"]
+			) && isValid;
 	}
 
 	const samplingRate = val?.head_sampling_rate;
@@ -4116,14 +4436,45 @@ function warnIfDurableObjectsHaveNoMigrations(
 	}
 }
 
+const validatePythonModules: ValidatorFn = (
+	diagnostics,
+	field,
+	value,
+	topLevelEnv
+) => {
+	if (value === undefined) {
+		return true;
+	}
+
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		diagnostics.errors.push(
+			`"${field}" should be an object but got ${JSON.stringify(value)}.`
+		);
+		return false;
+	}
+
+	const val = value as { exclude?: unknown };
+	if (!("exclude" in val)) {
+		return false;
+	}
+
+	if (
+		!isStringArray(diagnostics, `${field}.exclude`, val.exclude, topLevelEnv)
+	) {
+		return false;
+	}
+
+	return true;
+};
+
 function isRemoteValid(
 	targetObject: object,
 	fieldPath: string,
 	diagnostics: Diagnostics
 ) {
-	if (!isOptionalProperty(targetObject, "experimental_remote", "boolean")) {
+	if (!isOptionalProperty(targetObject, "remote", "boolean")) {
 		diagnostics.errors.push(
-			`"${fieldPath}" should, optionally, have a boolean "experimental_remote" field but got ${JSON.stringify(
+			`"${fieldPath}" should, optionally, have a boolean "remote" field but got ${JSON.stringify(
 				targetObject
 			)}.`
 		);

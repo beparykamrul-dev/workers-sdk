@@ -211,10 +211,15 @@ describe("wrangler workflows", () => {
 			await mockGetWorkflows(mockWorkflows);
 
 			await runWrangler(`workflows list`);
-			expect(std.info).toMatchInlineSnapshot(`"Showing last 2 workflows:"`);
+			expect(std.info).toMatchInlineSnapshot(
+				`"Showing 2 workflows from page 1:"`
+			);
 			expect(std.out).toMatchInlineSnapshot(
 				`
-				"┌─┬─┬─┬─┬─┐
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				┌─┬─┬─┬─┬─┐
 				│ Name │ Script name │ Class name │ Created │ Modified │
 				├─┼─┼─┼─┼─┤
 				│ wf_1 │ wf_script_1 │ wf_class_1 │ [mock-create-date] │ [mock-modified-date] │
@@ -277,12 +282,20 @@ describe("wrangler workflows", () => {
 				status: "terminated",
 			},
 			{
-				id: "e",
+				id: "f",
 				created_on: mockCreateDate.toISOString(),
 				modified_on: mockModifiedDate.toISOString(),
 				workflow_id: "b",
 				version_id: "c",
 				status: "waiting",
+			},
+			{
+				id: "g",
+				created_on: mockCreateDate.toISOString(),
+				modified_on: mockModifiedDate.toISOString(),
+				workflow_id: "b",
+				version_id: "c",
+				status: "waitingForPause",
 			},
 		];
 
@@ -292,12 +305,15 @@ describe("wrangler workflows", () => {
 
 			await runWrangler(`workflows instances list some-workflow`);
 			expect(std.info).toMatchInlineSnapshot(
-				`"Showing 7 instances from page 1:"`
+				`"Showing 8 instances from page 1:"`
 			);
 			expect(std.out).toMatchInlineSnapshot(
 				`
-				"┌─┬─┬─┬─┬─┐
-				│ Id │ Version │ Created │ Modified │ Status │
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				┌─┬─┬─┬─┬─┐
+				│ Instance ID │ Version │ Created │ Modified │ Status │
 				├─┼─┼─┼─┼─┤
 				│ a │ c │ [mock-create-date] │ [mock-modified-date] │ ✅ Completed │
 				├─┼─┼─┼─┼─┤
@@ -311,7 +327,9 @@ describe("wrangler workflows", () => {
 				├─┼─┼─┼─┼─┤
 				│ e │ c │ [mock-create-date] │ [mock-modified-date] │ 🚫 Terminated │
 				├─┼─┼─┼─┼─┤
-				│ e │ c │ [mock-create-date] │ [mock-modified-date] │ ⏰ Waiting │
+				│ f │ c │ [mock-create-date] │ [mock-modified-date] │ ⏰ Waiting │
+				├─┼─┼─┼─┼─┤
+				│ g │ c │ [mock-create-date] │ [mock-modified-date] │ ⏱️ Waiting for Pause │
 				└─┴─┴─┴─┴─┘"
 			`
 			);
@@ -405,7 +423,10 @@ describe("wrangler workflows", () => {
 
 			await runWrangler(`workflows instances describe some-workflow bar`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"  Name:      event
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				  Name:      event
 				  Type:      👀 Waiting for event
 				  Start:     [mock-start-date]
 				  End:       [mock-end-date]
@@ -432,7 +453,10 @@ describe("wrangler workflows", () => {
 
 			await runWrangler(`workflows instances describe some-workflow`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"  Name:      event
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				  Name:      event
 				  Type:      👀 Waiting for event
 				  Start:     [mock-start-date]
 				  End:       [mock-end-date]
@@ -662,7 +686,10 @@ describe("wrangler workflows", () => {
 			await runWrangler(`workflows delete some-workflow`);
 			expect(std.out).toMatchInlineSnapshot(
 				`
-				"✅ Workflow \\"some-workflow\\" removed successfully.
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				✅ Workflow \\"some-workflow\\" removed successfully.
 				 Note that running instances might take a few minutes to be properly terminated."
 			`
 			);
@@ -701,9 +728,34 @@ describe("wrangler workflows", () => {
 			});
 
 			await expect(runWrangler("deploy --dry-run")).rejects.toThrow();
-			expect(std.err).toContain("must be 64 characters or less");
-			expect(std.err).toContain("but got 65 characters");
+			expect(std.err).toMatchInlineSnapshot(`
+				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mProcessing wrangler.toml configuration:[0m
+
+				    - \\"workflows[0]\\" binding \\"name\\" field is invalid. Workflow names must be 1-64 characters long,
+				  start with a letter, number, or underscore, and may only contain letters, numbers, underscores, or
+				  hyphens.
+
+				"
+			`);
 		});
+
+		it.each(["", "   ", "\n\nhello", "#1231231!!!!", "-badName"])(
+			"should reject workflow binding with name with invalid characters",
+			async function (invalidName) {
+				writeWranglerConfig({
+					workflows: [
+						{
+							binding: "MY_WORKFLOW",
+							name: invalidName,
+							class_name: "MyWorkflow",
+						},
+					],
+				});
+
+				await expect(runWrangler("deploy --dry-run")).rejects.toThrow();
+				expect(std.err).toContain('binding "name" field is invalid');
+			}
+		);
 
 		it("should accept workflow binding with name exactly 64 characters", async () => {
 			const maxLengthName = "a".repeat(64); // exactly 64 characters
@@ -748,7 +800,7 @@ describe("wrangler workflows", () => {
 						name: "my-workflow",
 						class_name: "MyWorkflow",
 						script_name: "external-script",
-						experimental_remote: true,
+						remote: true,
 					},
 				],
 			});

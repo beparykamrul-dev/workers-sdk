@@ -78,15 +78,42 @@ await esbuild.build({
 });
 
 // Build pool, worker and libs
-const libPaths = Array.from(walk(path.join(pkgRoot, "src", "worker", "lib")));
+const libPaths = [
+	...walk(path.join(pkgRoot, "src/worker/lib")),
+	...walk(path.join(pkgRoot, "src/worker/node")),
+];
 
 /** @type {import("esbuild").BuildOptions} */
 const commonOptions = {
 	platform: "node",
 	target: "esnext",
 	bundle: true,
-	packages: "external",
-	external: ["cloudflare:*"],
+	external: [
+		// Node.js built-ins (handled automatically by esbuild but listed for completeness)
+		"node:*",
+		"cloudflare:*",
+		"workerd:*",
+		// Virtual/runtime modules
+		"__VITEST_POOL_WORKERS_DEFINES",
+		"__VITEST_POOL_WORKERS_USER_OBJECT",
+		// All npm packages (previously handled by packages: "external")
+		"birpc",
+		"cjs-module-lexer",
+		"devalue",
+		"miniflare",
+		"semver",
+		"semver/*",
+		"wrangler",
+		"zod",
+		"undici",
+		"undici/*",
+		// Peer dependencies
+		"vitest",
+		"vitest/*",
+		"@vitest/runner",
+		"@vitest/snapshot",
+		"@vitest/snapshot/*",
+	],
 	sourcemap: true,
 	sourcesContent: false,
 	logLevel: watch ? "info" : "warning",

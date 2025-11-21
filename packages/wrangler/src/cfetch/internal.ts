@@ -1,7 +1,11 @@
 import assert from "node:assert";
-import { fetch, FormData, Headers, Response } from "undici";
+import Cloudflare from "cloudflare";
+import { fetch, FormData, Headers, Request, Response } from "undici";
 import { version as wranglerVersion } from "../../package.json";
-import { getCloudflareApiBaseUrl } from "../environment-variables/misc-variables";
+import {
+	getCloudflareApiBaseUrl,
+	getTraceHeader,
+} from "../environment-variables/misc-variables";
 import { UserError } from "../errors";
 import { logger } from "../logger";
 import { APIError, parseJSON } from "../parse";
@@ -9,7 +13,72 @@ import { loginOrRefreshIfRequired, requireApiToken } from "../user";
 import type { ComplianceConfig } from "../environment-variables/misc-variables";
 import type { ApiCredentials } from "../user";
 import type { URLSearchParams } from "node:url";
-import type { HeadersInit, RequestInit } from "undici";
+import type { HeadersInit, RequestInfo, RequestInit } from "undici";
+
+async function logRequest(request: Request, init?: RequestInit) {
+	logger.debug(`-- START CF API REQUEST: ${request.method} ${request.url}`);
+	const logRequestHeaders = cloneHeaders(request.headers);
+	logRequestHeaders.delete("Authorization");
+	logger.debugWithSanitization(
+		"HEADERS:",
+		JSON.stringify(logRequestHeaders, null, 2)
+	);
+
+	logger.debugWithSanitization("INIT:", JSON.stringify({ ...init }, null, 2));
+	if (request.body instanceof FormData) {
+		logger.debugWithSanitization(
+			"BODY:",
+			await new Response(request.body).text(),
+			null,
+			2
+		);
+	}
+	logger.debug("-- END CF API REQUEST");
+}
+
+async function logResponse(response: Response) {
+	const jsonText = await response.clone().text();
+	logger.debug(
+		"-- START CF API RESPONSE:",
+		response.statusText,
+		response.status
+	);
+	const logResponseHeaders = cloneHeaders(response.headers);
+	logResponseHeaders.delete("Authorization");
+	logger.debugWithSanitization(
+		"HEADERS:",
+		JSON.stringify(logResponseHeaders, null, 2)
+	);
+	logger.debugWithSanitization("RESPONSE:", jsonText);
+	logger.debug("-- END CF API RESPONSE");
+}
+/**
+ * This function constructs an instance of the `Cloudflare` SDK client,
+ * with a custom fetcher that uses `fetchInternal`.
+ */
+export function createCloudflareClient(complianceConfig: ComplianceConfig) {
+	return new Cloudflare({
+		fetch: async (url: RequestInfo, init?: RequestInit): Promise<Response> => {
+			const request = new Request(url, { ...init, duplex: "half" });
+			await requireLoggedIn(complianceConfig);
+			const apiToken = requireApiToken();
+
+			addAuthorizationHeader(
+				request.headers,
+				apiToken,
+				/* The CF SDK will inject `Bearer dummy` */ true
+			);
+			addUserAgent(request.headers);
+
+			await logRequest(request, init);
+
+			const response = await fetch(request.url, request);
+			await logResponse(response);
+			return response;
+		},
+		baseURL: getCloudflareApiBaseUrl(complianceConfig),
+	});
+}
 
 /*
  * performApiFetch does everything required to make a CF API request,
@@ -32,8 +101,9 @@ export async function performApiFetch(
 	await requireLoggedIn(complianceConfig);
 	apiToken ??= requireApiToken();
 	const headers = cloneHeaders(new Headers(init.headers));
-	addAuthorizationHeaderIfUnspecified(headers, apiToken);
+	addAuthorizationHeader(headers, apiToken);
 	addUserAgent(headers);
+	maybeAddTraceHeader(headers);
 
 	const queryString = queryParams ? `?${queryParams.toString()}` : "";
 	logger.debug(
@@ -88,7 +158,7 @@ export async function fetchInternal<ResponseType>(
 	queryParams?: URLSearchParams,
 	abortSignal?: AbortSignal,
 	apiToken?: ApiCredentials
-): Promise<ResponseType> {
+): Promise<{ response: ResponseType; status: number }> {
 	const method = init.method ?? "GET";
 	const response = await performApiFetch(
 		complianceConfig,
@@ -111,12 +181,20 @@ export async function fetchInternal<ResponseType>(
 	// HTTP 204 and HTTP 205 responses do not return a body. We need to special-case this
 	// as otherwise parseJSON will throw an error back to the user.
 	if (!jsonText && (response.status === 204 || response.status === 205)) {
-		const emptyBody = `{"result": {}, "success": true, "errors": [], "messages": []}`;
-		return parseJSON(emptyBody) as ResponseType;
+		return {
+			response: {
+				result: {},
+				success: true,
+				errors: [],
+				messages: [],
+			} as ResponseType,
+			status: response.status,
+		};
 	}
 
 	try {
-		return parseJSON(jsonText) as ResponseType;
+		const json = parseJSON(jsonText) as ResponseType;
+		return { response: json, status: response.status };
 	} catch {
 		throw new APIError({
 			text: "Received a malformed response from the API",
@@ -133,7 +211,7 @@ export async function fetchInternal<ResponseType>(
 	}
 }
 
-function truncate(text: string, maxLength: number): string {
+export function truncate(text: string, maxLength: number): string {
 	const { length } = text;
 	if (length <= maxLength) {
 		return text;
@@ -154,11 +232,12 @@ export async function requireLoggedIn(
 	}
 }
 
-export function addAuthorizationHeaderIfUnspecified(
+export function addAuthorizationHeader(
 	headers: Headers,
-	auth: ApiCredentials
+	auth: ApiCredentials,
+	overrideExisting = false
 ): void {
-	if (!headers.has("Authorization")) {
+	if (!headers.has("Authorization") || overrideExisting) {
 		if ("apiToken" in auth) {
 			headers.set("Authorization", `Bearer ${auth.apiToken}`);
 		} else {
@@ -170,6 +249,13 @@ export function addAuthorizationHeaderIfUnspecified(
 
 export function addUserAgent(headers: Headers): void {
 	headers.set("User-Agent", `wrangler/${wranglerVersion}`);
+}
+
+export function maybeAddTraceHeader(headers: Headers): void {
+	const traceHeader = getTraceHeader();
+	if (traceHeader) {
+		headers.set("Cf-Trace-Id", traceHeader);
+	}
 }
 
 /**
@@ -191,7 +277,7 @@ export async function fetchKVGetValue(
 	await requireLoggedIn(complianceConfig);
 	const auth = requireApiToken();
 	const headers = new Headers();
-	addAuthorizationHeaderIfUnspecified(headers, auth);
+	addAuthorizationHeader(headers, auth);
 	const resource = `${getCloudflareApiBaseUrl(complianceConfig)}/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values/${key}`;
 	const response = await fetch(resource, {
 		method: "GET",
@@ -223,7 +309,7 @@ export async function fetchR2Objects(
 	await requireLoggedIn(complianceConfig);
 	const auth = requireApiToken();
 	const headers = cloneHeaders(bodyInit.headers);
-	addAuthorizationHeaderIfUnspecified(headers, auth);
+	addAuthorizationHeader(headers, auth);
 	addUserAgent(headers);
 
 	const response = await fetch(
@@ -256,7 +342,7 @@ export async function fetchWorkerDefinitionFromDash(
 	await requireLoggedIn(complianceConfig);
 	const auth = requireApiToken();
 	const headers = cloneHeaders(bodyInit.headers);
-	addAuthorizationHeaderIfUnspecified(headers, auth);
+	addAuthorizationHeader(headers, auth);
 	addUserAgent(headers);
 
 	let response = await fetch(

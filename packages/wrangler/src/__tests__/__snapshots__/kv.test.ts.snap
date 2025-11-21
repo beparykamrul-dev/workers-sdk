@@ -1,14 +1,17 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`wrangler > kv namespace > create > wrangler.json > should create a namespace 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
 {
   \\"kv_namespaces\\": [
     {
-      \\"binding\\": \\"UnitTestNamespace\\",
+      \\"binding\\": \\"MY_NS\\",
       \\"id\\": \\"some-namespace-id\\"
     }
   ]
@@ -21,7 +24,7 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 	\\"name\\": \\"worker\\",
 	\\"kv_namespaces\\": [
 		{
-			\\"binding\\": \\"UnitTestNamespace\\",
+			\\"binding\\": \\"MY_NS\\",
 			\\"id\\": \\"some-namespace-id\\"
 		}
 	]
@@ -29,7 +32,10 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.json > should create a namespace in an environment if configured to do so 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"customEnv-UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file in the \\"customEnv\\" environment:
@@ -52,8 +58,9 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 			\\"name\\": \\"worker\\",
 			\\"kv_namespaces\\": [
 				{
-					\\"binding\\": \\"UnitTestNamespace\\",
-					\\"id\\": \\"some-namespace-id\\"
+					\\"binding\\": \\"HELLO\\",
+					\\"id\\": \\"some-namespace-id\\",
+					\\"remote\\": true
 				}
 			]
 		}
@@ -62,7 +69,10 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.json > should create a namespace using configured worker name 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
@@ -70,7 +80,8 @@ To access your new KV Namespace in your Worker, add the following snippet to you
   \\"kv_namespaces\\": [
     {
       \\"binding\\": \\"UnitTestNamespace\\",
-      \\"id\\": \\"some-namespace-id\\"
+      \\"id\\": \\"some-namespace-id\\",
+      \\"remote\\": true
     }
   ]
 }"
@@ -82,15 +93,19 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 	\\"name\\": \\"other-worker\\",
 	\\"kv_namespaces\\": [
 		{
-			\\"binding\\": \\"UnitTestNamespace\\",
-			\\"id\\": \\"some-namespace-id\\"
+			\\"binding\\": \\"HELLO\\",
+			\\"id\\": \\"some-namespace-id\\",
+			\\"remote\\": true
 		}
 	]
 }"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.json > should create a namespace with custom binding name 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
@@ -111,14 +126,18 @@ exports[`wrangler > kv namespace > create > wrangler.json > should create a name
 	\\"kv_namespaces\\": [
 		{
 			\\"binding\\": \\"HELLO\\",
-			\\"id\\": \\"some-namespace-id\\"
+			\\"id\\": \\"some-namespace-id\\",
+			\\"remote\\": true
 		}
 	]
 }"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.json > should create a preview namespace if configured to do so 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace_preview\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
@@ -133,12 +152,15 @@ To access your new KV Namespace in your Worker, add the following snippet to you
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.toml > should create a namespace 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
 [[kv_namespaces]]
-binding = \\"UnitTestNamespace\\"
+binding = \\"MY_NS\\"
 id = \\"some-namespace-id\\"
 "
 `;
@@ -150,7 +172,10 @@ name = \\"worker\\"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.toml > should create a namespace in an environment if configured to do so 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"customEnv-UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file in the \\"customEnv\\" environment:
@@ -170,13 +195,17 @@ name = \\"worker\\"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.toml > should create a namespace using configured worker name 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
 [[kv_namespaces]]
 binding = \\"UnitTestNamespace\\"
 id = \\"some-namespace-id\\"
+remote = true
 "
 `;
 
@@ -187,7 +216,10 @@ name = \\"other-worker\\"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.toml > should create a namespace with custom binding name 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:
@@ -204,7 +236,10 @@ name = \\"worker\\"
 `;
 
 exports[`wrangler > kv namespace > create > wrangler.toml > should create a preview namespace if configured to do so 1`] = `
-"Resource location: remote
+"
+ ⛅️ wrangler x.x.x
+──────────────────
+Resource location: remote
 🌀 Creating namespace with title \\"UnitTestNamespace_preview\\"
 ✨ Success!
 To access your new KV Namespace in your Worker, add the following snippet to your configuration file:

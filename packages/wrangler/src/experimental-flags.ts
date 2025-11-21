@@ -4,8 +4,15 @@ import { logger } from "./logger";
 export type ExperimentalFlags = {
 	MULTIWORKER: boolean;
 	RESOURCES_PROVISION: boolean;
-	REMOTE_BINDINGS: boolean;
 	DEPLOY_REMOTE_DIFF_CHECK: boolean;
+	AUTOCREATE_RESOURCES: boolean;
+};
+
+// In some contexts (e.g. getPlatformProxy) we don't necessarily have a flag store
+// instantiated when we want to read a value. This provides defaults for some flags in those cases
+const flagDefaults: Partial<Record<keyof ExperimentalFlags, boolean>> = {
+	RESOURCES_PROVISION: true,
+	AUTOCREATE_RESOURCES: true,
 };
 
 const flags = new AsyncLocalStorage<ExperimentalFlags>();
@@ -24,5 +31,5 @@ export const getFlag = <F extends keyof ExperimentalFlags>(flag: F) => {
 			`Attempted to use flag "${flag}" which has not been instantiated`
 		);
 	}
-	return value;
+	return value ?? flagDefaults[flag];
 };

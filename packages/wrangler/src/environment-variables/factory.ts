@@ -19,11 +19,13 @@ type VariableNames =
 	| "CLOUDFLARE_API_BASE_URL"
 	/** Set to "fedramp_high" for FedRAMP High compliance region. This will update the API/AUTH URLs used to make requests to Cloudflare. */
 	| "CLOUDFLARE_COMPLIANCE_REGION"
+	/** API token for R2 SQL service. */
+	| "WRANGLER_R2_SQL_AUTH_TOKEN"
 
 	// ## Development & Local Testing
 
 	/** Local database connection strings for Hyperdrive development. The * should be replaced with the Hyperdrive binding name in the Worker. */
-	| `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_${string}`
+	| `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${string}`
 	/** Suppress Hyperdrive-related warnings during development. */
 	| "NO_HYPERDRIVE_WARNING"
 	/** Path to HTTPS private key file for running the local development server in HTTPS mode. Without this Wrangler will generate keys automatically. */
@@ -34,6 +36,10 @@ type VariableNames =
 	| "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV"
 	/** Include process.env in development variables (default: false). */
 	| "CLOUDFLARE_INCLUDE_PROCESS_ENV"
+	/** Include a trace header in all API requests that Wrangler makes (for internal use only) */
+	| "WRANGLER_TRACE_ID"
+	/** Disable the check for mixed state of subdomain flags (`workers_dev`, `preview_urls`, etc.) (default: false). */
+	| "WRANGLER_DISABLE_SUBDOMAIN_MIXED_STATE_CHECK"
 
 	// ## Logging & Output
 
@@ -82,6 +88,8 @@ type VariableNames =
 	| "WRANGLER_C3_COMMAND"
 	/** Enable/disable telemetry data collection. */
 	| "WRANGLER_SEND_METRICS"
+	/** Enable/disable error reporting to Sentry. */
+	| "WRANGLER_SEND_ERROR_REPORTS"
 	/** CI branch name (internal use). */
 	| "WORKERS_CI_BRANCH"
 	/** CI tag matching configuration (internal use). */
@@ -92,6 +100,8 @@ type VariableNames =
 	| "WRANGLER_CI_OVERRIDE_NETWORK_MODE_HOST"
 	/** CI preview alias generation (internal use). */
 	| "WRANGLER_CI_GENERATE_PREVIEW_ALIAS"
+	/** Disable config watching in ConfigController. */
+	| "WRANGLER_CI_DISABLE_CONFIG_WATCHING"
 
 	// ## Docker Configuration
 

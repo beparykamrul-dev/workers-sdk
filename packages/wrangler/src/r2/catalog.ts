@@ -1,11 +1,21 @@
 import { createCommand, createNamespace } from "../core/create-command";
 import { confirm } from "../dialogs";
 import { getCloudflareApiEnvironmentFromEnv } from "../environment-variables/misc-variables";
+import { UserError } from "../errors";
 import { logger } from "../logger";
 import { APIError } from "../parse";
 import { requireAuth } from "../user";
 import formatLabelledValues from "../utils/render-labelled-values";
-import { disableR2Catalog, enableR2Catalog, getR2Catalog } from "./helpers";
+import {
+	disableR2Catalog,
+	disableR2CatalogCompaction,
+	disableR2CatalogTableCompaction,
+	enableR2Catalog,
+	enableR2CatalogCompaction,
+	enableR2CatalogTableCompaction,
+	getR2Catalog,
+	upsertR2DataCatalogCredential,
+} from "./helpers";
 
 export const r2BucketCatalogNamespace = createNamespace({
 	metadata: {
@@ -32,7 +42,6 @@ export const r2BucketCatalogEnableCommand = createCommand({
 	},
 	async handler(args, { config }) {
 		const accountId = await requireAuth(config);
-
 		const response = await enableR2Catalog(config, accountId, args.bucket);
 
 		let catalogHost: string;
@@ -149,6 +158,188 @@ export const r2BucketCatalogGetCommand = createCommand({
 			} else {
 				throw e;
 			}
+		}
+	},
+});
+
+export const r2BucketCatalogCompactionNamespace = createNamespace({
+	metadata: {
+		description:
+			"Control settings for automatic file compaction maintenance jobs for your R2 data catalog",
+		status: "open-beta",
+		owner: "Product: R2 Data Catalog",
+	},
+});
+
+export const r2BucketCatalogCompactionEnableCommand = createCommand({
+	metadata: {
+		description:
+			"Enable automatic file compaction for your R2 data catalog or a specific table",
+		status: "open-beta",
+		owner: "Product: R2 Data Catalog",
+	},
+	positionalArgs: ["bucket", "namespace", "table"],
+	args: {
+		bucket: {
+			describe: "The name of the bucket which contains the catalog",
+			type: "string",
+			demandOption: true,
+		},
+		namespace: {
+			describe:
+				"The namespace containing the table (optional, for table-level compaction)",
+			type: "string",
+			demandOption: false,
+		},
+		table: {
+			describe: "The name of the table (optional, for table-level compaction)",
+			type: "string",
+			demandOption: false,
+		},
+		"target-size": {
+			describe:
+				"The target size for compacted files in MB (allowed values: 64, 128, 256, 512)",
+			type: "number",
+			demandOption: false,
+			default: 128,
+		},
+		token: {
+			describe:
+				"A cloudflare api token with access to R2 and R2 Data Catalog (required for catalog-level compaction settings only)",
+			demandOption: false,
+			type: "string",
+		},
+	},
+	async handler(args, { config }) {
+		const accountId = await requireAuth(config);
+
+		// Validate namespace and table are provided together
+		if (args.namespace && !args.table) {
+			throw new UserError("Table name is required when namespace is specified");
+		}
+		if (!args.namespace && args.table) {
+			throw new UserError("Namespace is required when table is specified");
+		}
+
+		if (args.namespace && args.table) {
+			// Table-level compaction
+			await enableR2CatalogTableCompaction(
+				config,
+				accountId,
+				args.bucket,
+				args.namespace,
+				args.table,
+				args.targetSize !== 128 ? args.targetSize : undefined
+			);
+
+			logger.log(
+				`✨ Successfully enabled file compaction for table '${args.namespace}.${args.table}' in bucket '${args.bucket}'.`
+			);
+		} else {
+			// Catalog-level compaction - token is required
+			if (!args.token) {
+				throw new UserError(
+					"Token is required for catalog-level compaction. Use --token flag to provide a Cloudflare API token."
+				);
+			}
+
+			await upsertR2DataCatalogCredential(
+				config,
+				accountId,
+				args.bucket,
+				args.token
+			);
+
+			await enableR2CatalogCompaction(
+				config,
+				accountId,
+				args.bucket,
+				args.targetSize
+			);
+
+			logger.log(
+				`✨ Successfully enabled file compaction for the data catalog for bucket '${args.bucket}'.
+
+Compaction will automatically combine small files into larger ones to improve query performance.
+For more details, refer to: https://developers.cloudflare.com/r2/data-catalog/about-compaction/`
+			);
+		}
+	},
+});
+
+export const r2BucketCatalogCompactionDisableCommand = createCommand({
+	metadata: {
+		description:
+			"Disable automatic file compaction for your R2 data catalog or a specific table",
+		status: "open-beta",
+		owner: "Product: R2 Data Catalog",
+	},
+	positionalArgs: ["bucket", "namespace", "table"],
+	args: {
+		bucket: {
+			describe: "The name of the bucket which contains the catalog",
+			type: "string",
+			demandOption: true,
+		},
+		namespace: {
+			describe:
+				"The namespace containing the table (optional, for table-level compaction)",
+			type: "string",
+			demandOption: false,
+		},
+		table: {
+			describe: "The name of the table (optional, for table-level compaction)",
+			type: "string",
+			demandOption: false,
+		},
+	},
+	async handler(args, { config }) {
+		const accountId = await requireAuth(config);
+
+		// Validate namespace and table are provided together
+		if (args.namespace && !args.table) {
+			throw new UserError("Table name is required when namespace is specified");
+		}
+		if (!args.namespace && args.table) {
+			throw new UserError("Namespace is required when table is specified");
+		}
+
+		if (args.namespace && args.table) {
+			// Table-level compaction
+			const confirmedDisable = await confirm(
+				`Are you sure you want to disable file compaction for table '${args.namespace}.${args.table}' in bucket '${args.bucket}'?`
+			);
+			if (!confirmedDisable) {
+				logger.log("Disable cancelled.");
+				return;
+			}
+
+			await disableR2CatalogTableCompaction(
+				config,
+				accountId,
+				args.bucket,
+				args.namespace,
+				args.table
+			);
+
+			logger.log(
+				`Successfully disabled file compaction for table '${args.namespace}.${args.table}' in bucket '${args.bucket}'.`
+			);
+		} else {
+			// Catalog-level compaction
+			const confirmedDisable = await confirm(
+				`Are you sure you want to disable file compaction for the data catalog for bucket '${args.bucket}'?`
+			);
+			if (!confirmedDisable) {
+				logger.log("Disable cancelled.");
+				return;
+			}
+
+			await disableR2CatalogCompaction(config, accountId, args.bucket);
+
+			logger.log(
+				`Successfully disabled file compaction for the data catalog for bucket '${args.bucket}'.`
+			);
 		}
 	},
 });

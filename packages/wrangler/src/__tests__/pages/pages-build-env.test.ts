@@ -29,7 +29,10 @@ describe("pages build env", () => {
 		});
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration...
 			pages_build_output_dir: dist
@@ -62,7 +65,10 @@ describe("pages build env", () => {
 
 		expect(process.exitCode).toEqual(EXIT_CODE_NO_CONFIG_FOUND);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 			"
 		`);
 		expect(std.debug).toContain(
@@ -104,7 +110,10 @@ describe("pages build env", () => {
 
 		expect(process.exitCode).toEqual(EXIT_CODE_INVALID_PAGES_CONFIG);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration..."
 		`);
@@ -120,9 +129,20 @@ describe("pages build env", () => {
 		await runWrangler("pages functions build-env . --outfile data.json");
 
 		expect(process.exitCode).toEqual(EXIT_CODE_INVALID_PAGES_CONFIG);
-		expect(std.err).toContain("ParseError");
+		expect(std.err).toMatchInlineSnapshot(`
+			"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mInvalid character, expected \\"=\\"[0m
+
+			    <cwd>/wrangler.toml:1:8:
+			[37m      1 │ INVALID [32m[37m\\"FILE
+			        ╵         [32m^[0m
+
+			"
+		`);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration..."
 		`);
@@ -162,7 +182,10 @@ describe("pages build env", () => {
 
 		expect(process.exitCode).toEqual(EXIT_CODE_INVALID_PAGES_CONFIG);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration..."
 		`);
@@ -209,7 +232,10 @@ describe("pages build env", () => {
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(process.exitCode).toEqual(EXIT_CODE_INVALID_PAGES_CONFIG);
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration..."
 		`);
@@ -245,7 +271,10 @@ describe("pages build env", () => {
 		});
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration...
 			pages_build_output_dir: dist
@@ -291,7 +320,10 @@ describe("pages build env", () => {
 		);
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.json file. Reading build configuration...
 			pages_build_output_dir: dist
@@ -334,7 +366,10 @@ describe("pages build env", () => {
 		});
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration...
 			pages_build_output_dir: dist
@@ -378,7 +413,10 @@ describe("pages build env", () => {
 		});
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.toml file. Reading build configuration...
 			pages_build_output_dir: dist
@@ -409,7 +447,10 @@ describe("pages build env", () => {
 
 		await runWrangler("pages functions build-env . --outfile data.json");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Checking for configuration in a Wrangler configuration file (BETA)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Checking for configuration in a Wrangler configuration file (BETA)
 
 			Found wrangler.json file. Reading build configuration...
 			pages_build_output_dir: build/dist

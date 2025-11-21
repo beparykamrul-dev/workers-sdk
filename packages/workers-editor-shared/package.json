@@ -31,7 +31,7 @@
 		"react-split-pane": "^0.1.92"
 	},
 	"devDependencies": {
-		"@cloudflare/eslint-config-worker": "workspace:*",
+		"@cloudflare/eslint-config-shared": "workspace:*",
 		"@cloudflare/style-const": "^5.7.2",
 		"@cloudflare/style-container": "7.12.2",
 		"@cloudflare/workers-tsconfig": "workspace:*",
@@ -42,6 +42,7 @@
 		"eslint": "^8.57.1",
 		"react": "^18.3.1",
 		"react-dom": "^18.3.1",
+		"typescript": "catalog:default",
 		"vite": "catalog:default",
 		"vite-plugin-dts": "^4.0.1"
 	},

@@ -622,7 +622,7 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 
 	// Refer to https://github.com/cloudflare/workers-sdk/pull/8492 for full context on why this test does different things to the others.
 	// In particular, it uses a shared resource across test runs
-	it.skipIf(!CLOUDFLARE_ACCOUNT_ID)("exposes Vectorize bindings", async () => {
+	it.skipIf(isLocal)("exposes Vectorize bindings", async () => {
 		const name = await helper.vectorize(
 			32,
 			"euclidean",
@@ -675,7 +675,7 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 		});
 
 		const worker = helper.runLongLived(
-			`wrangler dev ${flags} --port ${port} --inspector-port ${inspectorPort} --experimental-vectorize-bind-to-prod`
+			`wrangler dev ${flags} --port ${port} --inspector-port ${inspectorPort}`
 		);
 		const { url } = await worker.waitForReady();
 		await fetch(`${url}/insert`);
@@ -686,11 +686,13 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 		);
 	});
 
-	it.skipIf(isLocal)("exposes Hyperdrive bindings", async () => {
-		const { id } = await helper.hyperdrive(isLocal);
+	it.skipIf(isLocal || !process.env.HYPERDRIVE_DATABASE_URL)(
+		"exposes Hyperdrive bindings",
+		async () => {
+			const { id } = await helper.hyperdrive(isLocal);
 
-		await helper.seed({
-			"wrangler.toml": dedent`
+			await helper.seed({
+				"wrangler.toml": dedent`
 					name = "${workerName}"
 					main = "src/index.ts"
 					compatibility_date = "2023-10-25"
@@ -699,7 +701,7 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 					binding = "HYPERDRIVE"
 					id = "${id}"
 			`,
-			"src/index.ts": dedent`
+				"src/index.ts": dedent`
 					export default {
 						async fetch(request, env) {
 							if (request.url.includes("connect")) {
@@ -708,12 +710,13 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 							return new Response(env.HYPERDRIVE?.connectionString ?? "no")
 						}
 					}`,
-		});
+			});
 
-		const worker = helper.runLongLived(`wrangler dev ${flags}`);
-		const { url } = await worker.waitForReady();
-		await fetch(`${url}/connect`);
-	});
+			const worker = helper.runLongLived(`wrangler dev ${flags}`);
+			const { url } = await worker.waitForReady();
+			await fetch(`${url}/connect`);
+		}
+	);
 
 	it("exposes Pipelines bindings", async () => {
 		await helper.seed({
@@ -828,18 +831,9 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 		await expect(res.text()).resolves.toBe("env.WORKFLOW is available");
 	});
 
-	describe.sequential.each([
-		{
-			imagesMode: "local",
-			extraFlags: "--experimental-images-local-mode",
-		},
-		...(CLOUDFLARE_ACCOUNT_ID
-			? [{ imagesMode: "remote", extraFlags: "" }]
-			: []),
-	])("Images Binding Mode: $imagesMode", async ({ extraFlags }) => {
-		it("exposes Images bindings", async () => {
-			await helper.seed({
-				"wrangler.toml": dedent`
+	it("exposes Images bindings", async () => {
+		await helper.seed({
+			"wrangler.toml": dedent`
 					name = "my-images-demo"
 					main = "src/index.ts"
 					compatibility_date = "2024-12-27"
@@ -847,7 +841,7 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 					[images]
 					binding = "IMAGES"
 				`,
-				"src/index.ts": dedent`
+			"src/index.ts": dedent`
 					export default {
 						async fetch(request, env, ctx) {
 							if (env.IMAGES === undefined) {
@@ -858,13 +852,42 @@ describe.sequential.each(RUNTIMES)("Bindings: $flags", ({ runtime, flags }) => {
 						}
 					}
 				`,
-			});
-			const worker = helper.runLongLived(`wrangler dev ${flags} ${extraFlags}`);
-			const { url } = await worker.waitForReady();
-			const res = await fetch(url);
-
-			await expect(res.text()).resolves.toBe("env.IMAGES is available");
 		});
+		const worker = helper.runLongLived(`wrangler dev ${flags}`);
+		const { url } = await worker.waitForReady();
+		const res = await fetch(url);
+
+		await expect(res.text()).resolves.toBe("env.IMAGES is available");
+	});
+
+	it.skipIf(!CLOUDFLARE_ACCOUNT_ID)("exposes Media bindings", async () => {
+		await helper.seed({
+			"wrangler.toml": dedent`
+					name = "my-media-demo"
+					main = "src/index.ts"
+					compatibility_date = "2025-09-06"
+
+					[media]
+					binding = "MEDIA"
+					remote = true
+				`,
+			"src/index.ts": dedent`
+					export default {
+						async fetch(request, env, ctx) {
+							if (env.MEDIA === undefined) {
+								return new Response("env.MEDIA is undefined");
+							}
+
+							return new Response("env.MEDIA is available");
+						}
+					}
+				`,
+		});
+		const worker = helper.runLongLived(`wrangler dev`);
+		const { url } = await worker.waitForReady();
+		const res = await fetch(url);
+
+		await expect(res.text()).resolves.toBe("env.MEDIA is available");
 	});
 
 	// TODO(soon): implement E2E tests for other bindings

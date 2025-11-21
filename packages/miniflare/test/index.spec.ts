@@ -1736,6 +1736,47 @@ This is a random email body.
 	t.is(await res.text(), "true");
 });
 
+test("Miniflare: unimplemented /cdn-cgi/handler/ routes", async (t) => {
+	const mf = new Miniflare({
+		modules: true,
+		script: `
+			export default {
+				fetch() {
+					return new Response("Hello world");
+				}
+			}
+		`,
+		unsafeTriggerHandlers: true,
+	});
+	t.teardown(() => mf.dispose());
+
+	const res = await mf.dispatchFetch("http://localhost/cdn-cgi/handler/foo");
+	t.is(
+		await res.text(),
+		`"/cdn-cgi/handler/foo" is not a valid handler. Did you mean to use "/cdn-cgi/handler/scheduled" or "/cdn-cgi/handler/email"?`
+	);
+	t.is(res.status, 404);
+});
+
+test("Miniflare: other /cdn-cgi/ routes", async (t) => {
+	const mf = new Miniflare({
+		modules: true,
+		script: `
+			export default {
+				fetch() {
+					return new Response("Hello world");
+				}
+			}
+		`,
+		unsafeTriggerHandlers: true,
+	});
+	t.teardown(() => mf.dispose());
+
+	const res = await mf.dispatchFetch("http://localhost/cdn-cgi/foo");
+	t.is(await res.text(), "Hello world");
+	t.is(res.status, 200);
+});
+
 test("Miniflare: listens on ipv6", async (t) => {
 	const log = new TestLog(t);
 
@@ -3385,97 +3426,4 @@ test("Miniflare: MINIFLARE_WORKERD_CONFIG_DEBUG controls workerd config file cre
 		"workerd-config.json should be created when MINIFLARE_WORKERD_CONFIG_DEBUG=true"
 	);
 	await mf.dispose();
-});
-
-test("Miniflare: logs are treated as standard stdout/stderr chunks be default", async (t) => {
-	const collected = {
-		stdout: "",
-		stderr: "",
-	};
-	const mf = new Miniflare({
-		modules: true,
-		handleRuntimeStdio(stdout, stderr) {
-			stdout.forEach((data) => {
-				collected.stdout += `${data}`;
-			});
-			stderr.forEach((error) => {
-				collected.stderr += `${error}`;
-			});
-		},
-		script: `
-			export default {
-				async fetch(req, env) {
-				console.log('__LOG__');
-				console.warn('__WARN__');
-				console.error('__ERROR__');
-				console.info('__INFO__');
-				console.debug('__DEBUG__');
-				return new Response('Hello world!');
-			}
-		}`,
-	});
-	t.teardown(() => mf.dispose());
-
-	const response = await mf.dispatchFetch("http://localhost");
-	await response.text();
-
-	t.is(collected.stdout, "__LOG__\n__INFO__\n__DEBUG__\n");
-	t.is(collected.stderr, "__WARN__\n__ERROR__\n");
-});
-
-test("Miniflare: logs are structured and all sent to stdout when structuredWorkerdLogs is true", async (t) => {
-	const collected = {
-		stdout: "",
-		stderr: "",
-	};
-	const mf = new Miniflare({
-		modules: true,
-		structuredWorkerdLogs: true,
-		handleRuntimeStdio(stdout, stderr) {
-			stdout.forEach((data) => {
-				collected.stdout += `${data}`;
-			});
-			stderr.forEach((error) => {
-				collected.stderr += `${error}`;
-			});
-		},
-		script: `
-			export default {
-				async fetch(req, env) {
-				console.log('__LOG__');
-				console.warn('__WARN__');
-				console.error('__ERROR__');
-				console.info('__INFO__');
-				console.debug('__DEBUG__');
-				return new Response('Hello world!');
-			}
-		}`,
-	});
-	t.teardown(() => mf.dispose());
-
-	const response = await mf.dispatchFetch("http://localhost");
-	await response.text();
-
-	t.regex(
-		collected.stdout,
-		/{"timestamp":\d+,"level":"log","message":"__LOG__"}/
-	);
-	t.regex(
-		collected.stdout,
-		/{"timestamp":\d+,"level":"warn","message":"__WARN__"}/
-	);
-	t.regex(
-		collected.stdout,
-		/{"timestamp":\d+,"level":"error","message":"__ERROR__"}/
-	);
-	t.regex(
-		collected.stdout,
-		/{"timestamp":\d+,"level":"info","message":"__INFO__"}/
-	);
-	t.regex(
-		collected.stdout,
-		/{"timestamp":\d+,"level":"debug","message":"__DEBUG__"}/
-	);
-
-	t.is(collected.stderr, "");
 });

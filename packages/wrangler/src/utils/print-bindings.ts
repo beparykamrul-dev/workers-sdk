@@ -27,6 +27,7 @@ export const friendlyBindingNames: Record<
 	browser: "Browser",
 	ai: "AI",
 	images: "Images",
+	media: "Media",
 	version_metadata: "Worker Version Metadata",
 	unsafe: "Unsafe Metadata",
 	vars: "Environment Variable",
@@ -36,8 +37,11 @@ export const friendlyBindingNames: Record<
 	workflows: "Workflow",
 	pipelines: "Pipeline",
 	secrets_store_secrets: "Secrets Store Secret",
+	ratelimits: "Rate Limit",
 	assets: "Assets",
 	unsafe_hello_world: "Hello World",
+	worker_loaders: "Worker Loader",
+	vpc_services: "VPC Service",
 } as const;
 
 /**
@@ -49,11 +53,9 @@ export function printBindings(
 	context: {
 		registry?: WorkerRegistry | null;
 		local?: boolean;
-		imagesLocalMode?: boolean;
 		name?: string;
 		provisioning?: boolean;
 		warnIfNoBindings?: boolean;
-		vectorizeBindToProd?: boolean;
 	} = {}
 ) {
 	let hasConnectionStatus = false;
@@ -91,6 +93,7 @@ export function printBindings(
 		logfwdr,
 		secrets_store_secrets,
 		services,
+		vpc_services,
 		analytics_engine_datasets,
 		text_blobs,
 		browser,
@@ -103,8 +106,10 @@ export function printBindings(
 		dispatch_namespaces,
 		mtls_certificates,
 		pipelines,
+		ratelimits,
 		assets,
 		unsafe_hello_world,
+		media,
 	} = bindings;
 
 	if (data_blobs !== undefined && Object.keys(data_blobs).length > 0) {
@@ -160,35 +165,33 @@ export function printBindings(
 
 	if (workflows !== undefined && workflows.length > 0) {
 		output.push(
-			...workflows.map(
-				({ class_name, script_name, binding, experimental_remote }) => {
-					let value = class_name;
-					if (script_name) {
-						value += ` (defined in ${script_name})`;
-					}
-
-					return {
-						name: binding,
-						type: friendlyBindingNames.workflows,
-						value: value,
-						mode: getMode({
-							isSimulatedLocally: script_name ? !experimental_remote : true,
-						}),
-					};
+			...workflows.map(({ class_name, script_name, binding, remote }) => {
+				let value = class_name;
+				if (script_name) {
+					value += ` (defined in ${script_name})`;
 				}
-			)
+
+				return {
+					name: binding,
+					type: friendlyBindingNames.workflows,
+					value: value,
+					mode: getMode({
+						isSimulatedLocally: script_name ? !remote : true,
+					}),
+				};
+			})
 		);
 	}
 
 	if (kv_namespaces !== undefined && kv_namespaces.length > 0) {
 		output.push(
-			...kv_namespaces.map(({ binding, id, experimental_remote }) => {
+			...kv_namespaces.map(({ binding, id, remote }) => {
 				return {
 					name: binding,
 					type: friendlyBindingNames.kv_namespaces,
 					value: id,
 					mode: getMode({
-						isSimulatedLocally: !experimental_remote,
+						isSimulatedLocally: !remote,
 					}),
 				};
 			})
@@ -206,17 +209,24 @@ export function printBindings(
 					"allowed_destination_addresses" in emailBinding
 						? emailBinding.allowed_destination_addresses
 						: undefined;
+				const allowed_sender_addresses =
+					"allowed_sender_addresses" in emailBinding
+						? emailBinding.allowed_sender_addresses
+						: undefined;
+				let value =
+					destination_address ||
+					allowed_destination_addresses?.join(", ") ||
+					"unrestricted";
+
+				if (allowed_sender_addresses) {
+					value += ` - senders: ${allowed_sender_addresses.join(", ")}`;
+				}
 				return {
 					name: emailBinding.name,
 					type: friendlyBindingNames.send_email,
-					value:
-						destination_address ||
-						allowed_destination_addresses?.join(", ") ||
-						"unrestricted",
+					value,
 					mode: getMode({
-						isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-							? !emailBinding.experimental_remote
-							: true,
+						isSimulatedLocally: !emailBinding.remote,
 					}),
 				};
 			})
@@ -225,13 +235,13 @@ export function printBindings(
 
 	if (queues !== undefined && queues.length > 0) {
 		output.push(
-			...queues.map(({ binding, queue_name, experimental_remote }) => {
+			...queues.map(({ binding, queue_name, remote }) => {
 				return {
 					name: binding,
 					type: friendlyBindingNames.queues,
 					value: queue_name,
 					mode: getMode({
-						isSimulatedLocally: !experimental_remote,
+						isSimulatedLocally: !remote,
 					}),
 				};
 			})
@@ -246,7 +256,7 @@ export function printBindings(
 					database_name,
 					database_id,
 					preview_database_id,
-					experimental_remote,
+					remote,
 				}) => {
 					const value =
 						typeof database_id == "symbol"
@@ -257,7 +267,7 @@ export function printBindings(
 						name: binding,
 						type: friendlyBindingNames.d1_databases,
 						mode: getMode({
-							isSimulatedLocally: !experimental_remote,
+							isSimulatedLocally: !remote,
 						}),
 						value,
 					};
@@ -268,19 +278,13 @@ export function printBindings(
 
 	if (vectorize !== undefined && vectorize.length > 0) {
 		output.push(
-			...vectorize.map(({ binding, index_name, experimental_remote }) => {
+			...vectorize.map(({ binding, index_name, remote }) => {
 				return {
 					name: binding,
 					type: friendlyBindingNames.vectorize,
 					value: index_name,
 					mode: getMode({
-						isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-							? experimental_remote
-								? false
-								: undefined
-							: context.vectorizeBindToProd
-								? false
-								: /* Vectorize doesn't support local mode */ undefined,
+						isSimulatedLocally: remote ? false : undefined,
 					}),
 				};
 			})
@@ -300,27 +304,38 @@ export function printBindings(
 		);
 	}
 
+	if (vpc_services !== undefined && vpc_services.length > 0) {
+		output.push(
+			...vpc_services.map(({ binding, service_id, remote }) => {
+				return {
+					name: binding,
+					type: friendlyBindingNames.vpc_services,
+					value: service_id,
+					mode: getMode({ isSimulatedLocally: remote ? false : undefined }),
+				};
+			})
+		);
+	}
+
 	if (r2_buckets !== undefined && r2_buckets.length > 0) {
 		output.push(
-			...r2_buckets.map(
-				({ binding, bucket_name, jurisdiction, experimental_remote }) => {
-					const value =
-						typeof bucket_name === "symbol"
-							? bucket_name
-							: bucket_name
-								? `${bucket_name}${jurisdiction ? ` (${jurisdiction})` : ""}`
-								: undefined;
+			...r2_buckets.map(({ binding, bucket_name, jurisdiction, remote }) => {
+				const value =
+					typeof bucket_name === "symbol"
+						? bucket_name
+						: bucket_name
+							? `${bucket_name}${jurisdiction ? ` (${jurisdiction})` : ""}`
+							: undefined;
 
-					return {
-						name: binding,
-						type: friendlyBindingNames.r2_buckets,
-						value: value,
-						mode: getMode({
-							isSimulatedLocally: !experimental_remote,
-						}),
-					};
-				}
-			)
+				return {
+					name: binding,
+					type: friendlyBindingNames.r2_buckets,
+					value: value,
+					mode: getMode({
+						isSimulatedLocally: !remote,
+					}),
+				};
+			})
 		);
 	}
 
@@ -365,40 +380,38 @@ export function printBindings(
 
 	if (services !== undefined && services.length > 0) {
 		output.push(
-			...services.map(
-				({ binding, service, entrypoint, experimental_remote }) => {
-					let value = service;
-					let mode = undefined;
+			...services.map(({ binding, service, entrypoint, remote }) => {
+				let value = service;
+				let mode = undefined;
 
-					if (entrypoint) {
-						value += `#${entrypoint}`;
-					}
-
-					if (experimental_remote) {
-						mode = getMode({ isSimulatedLocally: false });
-					} else if (context.local && context.registry !== null) {
-						const registryDefinition = context.registry?.[service];
-						hasConnectionStatus = true;
-
-						if (
-							registryDefinition &&
-							(!entrypoint ||
-								registryDefinition.entrypointAddresses?.[entrypoint])
-						) {
-							mode = getMode({ isSimulatedLocally: true, connected: true });
-						} else {
-							mode = getMode({ isSimulatedLocally: true, connected: false });
-						}
-					}
-
-					return {
-						name: binding,
-						type: friendlyBindingNames.services,
-						value,
-						mode,
-					};
+				if (entrypoint) {
+					value += `#${entrypoint}`;
 				}
-			)
+
+				if (remote) {
+					mode = getMode({ isSimulatedLocally: false });
+				} else if (context.local && context.registry !== null) {
+					const registryDefinition = context.registry?.[service];
+					hasConnectionStatus = true;
+
+					if (
+						registryDefinition &&
+						(!entrypoint ||
+							registryDefinition.entrypointAddresses?.[entrypoint])
+					) {
+						mode = getMode({ isSimulatedLocally: true, connected: true });
+					} else {
+						mode = getMode({ isSimulatedLocally: true, connected: false });
+					}
+				}
+
+				return {
+					name: binding,
+					type: friendlyBindingNames.services,
+					value,
+					mode,
+				};
+			})
 		);
 	}
 
@@ -435,9 +448,7 @@ export function printBindings(
 			type: friendlyBindingNames.browser,
 			value: undefined,
 			mode: getMode({
-				isSimulatedLocally: !(
-					getFlag("REMOTE_BINDINGS") && browser.experimental_remote
-				),
+				isSimulatedLocally: !browser.remote,
 			}),
 		});
 	}
@@ -448,12 +459,21 @@ export function printBindings(
 			type: friendlyBindingNames.images,
 			value: undefined,
 			mode: getMode({
-				isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-					? images.experimental_remote === true ||
-						images.experimental_remote === undefined
+				isSimulatedLocally: !images.remote,
+			}),
+		});
+	}
+
+	if (media !== undefined) {
+		output.push({
+			name: media.binding,
+			type: friendlyBindingNames.media,
+			value: undefined,
+			mode: getMode({
+				isSimulatedLocally:
+					media.remote === true || media.remote === undefined
 						? false
-						: undefined
-					: !!context.imagesLocalMode,
+						: undefined,
 			}),
 		});
 	}
@@ -464,27 +484,33 @@ export function printBindings(
 			type: friendlyBindingNames.ai,
 			value: ai.staging ? `staging` : undefined,
 			mode: getMode({
-				isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-					? ai.experimental_remote === true ||
-						ai.experimental_remote === undefined
-						? false
-						: undefined
-					: false,
+				isSimulatedLocally:
+					ai.remote === true || ai.remote === undefined ? false : undefined,
 			}),
 		});
 	}
 
 	if (pipelines?.length) {
 		output.push(
-			...pipelines.map(({ binding, pipeline, experimental_remote }) => ({
+			...pipelines.map(({ binding, pipeline, remote }) => ({
 				name: binding,
 				type: friendlyBindingNames.pipelines,
 				value: pipeline,
 				mode: getMode({
-					isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-						? !experimental_remote
-						: true,
+					isSimulatedLocally: !remote,
 				}),
+			}))
+		);
+	}
+
+	if (ratelimits !== undefined && ratelimits.length > 0) {
+		output.push(
+			...ratelimits.map(({ name, namespace_id, simple }) => ({
+				name: name,
+				namespace_id: namespace_id,
+				type: friendlyBindingNames.ratelimits,
+				value: `${simple.limit} requests/${simple.period}s`,
+				mode: getMode({ isSimulatedLocally: true }),
 			}))
 		);
 	}
@@ -509,11 +535,16 @@ export function printBindings(
 
 	if (unsafe?.bindings !== undefined && unsafe.bindings.length > 0) {
 		output.push(
-			...unsafe.bindings.map(({ name, type }) => ({
-				name,
-				type: friendlyBindingNames.unsafe,
-				value: type,
-				mode: getMode({ isSimulatedLocally: undefined }),
+			...unsafe.bindings.map((binding) => ({
+				name: binding.name,
+				type:
+					"dev" in binding && binding.dev
+						? binding.dev.plugin.name
+						: friendlyBindingNames.unsafe,
+				value: binding.type,
+				mode: getMode({
+					isSimulatedLocally: !!("dev" in binding && binding.dev),
+				}),
 			}))
 		);
 	}
@@ -552,46 +583,33 @@ export function printBindings(
 
 	if (dispatch_namespaces !== undefined && dispatch_namespaces.length > 0) {
 		output.push(
-			...dispatch_namespaces.map(
-				({ binding, namespace, outbound, experimental_remote }) => {
-					return {
-						name: binding,
-						type: friendlyBindingNames.dispatch_namespaces,
-						value: outbound
-							? `${namespace} (outbound -> ${outbound.service})`
-							: namespace,
-						mode: getMode({
-							isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-								? experimental_remote
-									? false
-									: undefined
-								: undefined,
-						}),
-					};
-				}
-			)
+			...dispatch_namespaces.map(({ binding, namespace, outbound, remote }) => {
+				return {
+					name: binding,
+					type: friendlyBindingNames.dispatch_namespaces,
+					value: outbound
+						? `${namespace} (outbound -> ${outbound.service})`
+						: namespace,
+					mode: getMode({
+						isSimulatedLocally: remote ? false : undefined,
+					}),
+				};
+			})
 		);
 	}
 
 	if (mtls_certificates !== undefined && mtls_certificates.length > 0) {
 		output.push(
-			...mtls_certificates.map(
-				({ binding, certificate_id, experimental_remote }) => {
-					return {
-						name: binding,
-						type: friendlyBindingNames.mtls_certificates,
-						value: certificate_id,
-						mode: getMode({
-							isSimulatedLocally: getFlag("REMOTE_BINDINGS")
-								? experimental_remote === true ||
-									experimental_remote === undefined
-									? false
-									: undefined
-								: false,
-						}),
-					};
-				}
-			)
+			...mtls_certificates.map(({ binding, certificate_id, remote }) => {
+				return {
+					name: binding,
+					type: friendlyBindingNames.mtls_certificates,
+					value: certificate_id,
+					mode: getMode({
+						isSimulatedLocally: remote ? false : undefined,
+					}),
+				};
+			})
 		);
 	}
 
@@ -617,7 +635,7 @@ export function printBindings(
 	} else {
 		let title: string;
 		if (context.provisioning) {
-			title = "The following bindings need to be provisioned:";
+			title = `${chalk.red("Experimental:")} The following bindings need to be provisioned:`;
 		} else if (context.name && getFlag("MULTIWORKER")) {
 			title = `${chalk.blue(context.name)} has access to the following bindings:`;
 		} else {
@@ -790,7 +808,7 @@ export function warnOrError(
 	}
 	if (remote === false && supports === "remote") {
 		throw new UserError(
-			`${friendlyBindingNames[type]} bindings do not support local development. You may be able to set \`experimental_remote: true\` for the binding definition in your configuration file to access a remote version of the resource.`,
+			`${friendlyBindingNames[type]} bindings do not support local development. You may be able to set \`remote: true\` for the binding definition in your configuration file to access a remote version of the resource.`,
 			{
 				telemetryMessage: true,
 			}
@@ -798,12 +816,12 @@ export function warnOrError(
 	}
 	if (remote === undefined && supports === "remote") {
 		logger.warn(
-			`${friendlyBindingNames[type]} bindings do not support local development, and so parts of your Worker may not work correctly. You may be able to set \`experimental_remote: true\` for the binding definition in your configuration file to access a remote version of the resource.`
+			`${friendlyBindingNames[type]} bindings do not support local development, and so parts of your Worker may not work correctly. You may be able to set \`remote: true\` for the binding definition in your configuration file to access a remote version of the resource.`
 		);
 	}
 	if (remote === undefined && supports === "always-remote") {
 		logger.warn(
-			`${friendlyBindingNames[type]} bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`experimental_remote: true\` for the binding definition in your configuration file.`
+			`${friendlyBindingNames[type]} bindings always access remote resources, and so may incur usage charges even in local dev. To suppress this warning, set \`remote: true\` for the binding definition in your configuration file.`
 		);
 	}
 }

@@ -11,15 +11,7 @@ import { WranglerE2ETestHelper } from "./helpers/e2e-wrangler-test";
 import { normalizeOutput } from "./helpers/normalize";
 
 describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("cert", () => {
-	const normalize = (str: string) =>
-		normalizeOutput(
-			str,
-			process.env.CLOUDFLARE_ACCOUNT_ID
-				? {
-						[process.env.CLOUDFLARE_ACCOUNT_ID]: "CLOUDFLARE_ACCOUNT_ID",
-					}
-				: {}
-		);
+	const normalize = (str: string) => normalizeOutput(str);
 	const helper = new WranglerE2ETestHelper();
 	// Generate root and leaf certificates
 	const { certificate: rootCert, privateKey: rootKey } =
@@ -73,7 +65,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("cert", () => {
 			"? Are you sure you want to delete certificate 00000000-0000-0000-0000-000000000000 (tmp-e2e-mtls-cert-00000000-0000-0000-0000-000000000000)?
 			🤖 Using fallback value in non-interactive context: yes
 			Deleted certificate 00000000-0000-0000-0000-000000000000 (tmp-e2e-mtls-cert-00000000-0000-0000-0000-000000000000) successfully"
-			`
+		`
 		);
 	});
 
@@ -86,7 +78,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("cert", () => {
 			"? Are you sure you want to delete certificate 00000000-0000-0000-0000-000000000000 (tmp-e2e-ca-cert-00000000-0000-0000-0000-000000000000)?
 			🤖 Using fallback value in non-interactive context: yes
 			Deleted certificate 00000000-0000-0000-0000-000000000000 (tmp-e2e-ca-cert-00000000-0000-0000-0000-000000000000) successfully"
-			`
+		`
 		);
 	});
 });

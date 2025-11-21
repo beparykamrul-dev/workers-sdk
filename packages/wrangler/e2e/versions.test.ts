@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { CLOUDFLARE_ACCOUNT_ID } from "./helpers/account-id";
 import { WranglerE2ETestHelper } from "./helpers/e2e-wrangler-test";
 import { generateResourceName } from "./helpers/generate-resource-name";
-import { normalizeOutput } from "./helpers/normalize";
+import { normalizeOutput, validateAssetUploadLogs } from "./helpers/normalize";
 
 function matchVersionId(stdout: string): string {
 	return stdout.match(/Version ID:\s+([a-f\d-]+)/)?.[1] as string;
@@ -55,7 +55,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			// TEMP: regular deploy needed for the first time to *create* the worker (will create 1 extra version + deployment in snapshots below)
 			const deploy = await helper.run("wrangler deploy");
 			versionId0 = matchVersionId(deploy.stdout);
-		});
+		}, 30_000);
 
 		it("should upload 1st Worker version", async () => {
 			const upload = await helper.run(
@@ -69,7 +69,6 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			Worker Startup Time: (TIMINGS)
 			Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
 			Worker Version ID: 00000000-0000-0000-0000-000000000000
-			Version Preview URL: https://tmp-e2e-worker-PREVIEW-URL.SUBDOMAIN.workers.dev
 			To deploy this version to production traffic use the command wrangler versions deploy
 			Changes to non-versioned settings (config properties 'logpush' or 'tail_consumers') take effect after your next deployment using the command wrangler versions deploy
 			Changes to triggers (routes, custom domains, cron schedules, etc) must be applied with the command wrangler triggers deploy"
@@ -185,7 +184,6 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			Worker Startup Time: (TIMINGS)
 			Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
 			Worker Version ID: 00000000-0000-0000-0000-000000000000
-			Version Preview URL: https://tmp-e2e-worker-PREVIEW-URL.SUBDOMAIN.workers.dev
 			To deploy this version to production traffic use the command wrangler versions deploy
 			Changes to non-versioned settings (config properties 'logpush' or 'tail_consumers') take effect after your next deployment using the command wrangler versions deploy
 			Changes to triggers (routes, custom domains, cron schedules, etc) must be applied with the command wrangler triggers deploy"
@@ -577,23 +575,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				`wrangler versions upload --message "Upload via e2e test" --tag "e2e-upload-assets"`
 			);
 
-			expect(normalize(upload.stdout)).toMatchInlineSnapshot(`
-			"🌀 Building list of assets...
-			✨ Read 1 file from the assets directory /tmpdir
-			🌀 Starting asset upload...
-			🌀 Found 1 new or modified static asset to upload. Proceeding with upload...
-			+ /asset.txt
-			Uploaded 1 of 1 assets
-			✨ Success! Uploaded 1 file (TIMINGS)
-			Total Upload: xx KiB / gzip: xx KiB
-			Worker Startup Time: (TIMINGS)
-			Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-			Worker Version ID: 00000000-0000-0000-0000-000000000000
-			Version Preview URL: https://tmp-e2e-worker-PREVIEW-URL.SUBDOMAIN.workers.dev
-			To deploy this version to production traffic use the command wrangler versions deploy
-			Changes to non-versioned settings (config properties 'logpush' or 'tail_consumers') take effect after your next deployment using the command wrangler versions deploy
-			Changes to triggers (routes, custom domains, cron schedules, etc) must be applied with the command wrangler triggers deploy"
-		`);
+			validateAssetUploadLogs(upload, ["/asset.txt"]);
 		});
 
 		it("should upload version of Worker with assets only", async () => {
@@ -619,23 +601,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				`wrangler versions upload --message "Upload via e2e test" --tag "e2e-upload-assets"`
 			);
 
-			expect(normalize(upload.stdout)).toMatchInlineSnapshot(`
-				"🌀 Building list of assets...
-				✨ Read 1 file from the assets directory /tmpdir
-				🌀 Starting asset upload...
-				🌀 Found 1 new or modified static asset to upload. Proceeding with upload...
-				+ /asset.txt
-				Uploaded 1 of 1 assets
-				✨ Success! Uploaded 1 file (TIMINGS)
-				Total Upload: xx KiB / gzip: xx KiB
-				Worker Startup Time: (TIMINGS)
-				Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-				Worker Version ID: 00000000-0000-0000-0000-000000000000
-				Version Preview URL: https://tmp-e2e-worker-PREVIEW-URL.SUBDOMAIN.workers.dev
-				To deploy this version to production traffic use the command wrangler versions deploy
-				Changes to non-versioned settings (config properties 'logpush' or 'tail_consumers') take effect after your next deployment using the command wrangler versions deploy
-				Changes to triggers (routes, custom domains, cron schedules, etc) must be applied with the command wrangler triggers deploy"
-			`);
+			validateAssetUploadLogs(upload, ["/asset.txt"]);
 
 			const versionsView = await helper.run(
 				`wrangler versions view ${matchVersionId(upload.stdout)}`
@@ -647,8 +613,46 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 				Source:      Unknown (version_upload)
 				Tag:         e2e-upload-assets
 				Message:     Upload via e2e test
-				------------------------------------------------------------
 				Compatibility Date:  2023-01-01"
+			`);
+		});
+
+		it("should upload version of Worker with preview_urls enabled", async () => {
+			await helper.seed({
+				"wrangler.toml": dedent`
+					name = "${workerName}"
+					main = "src/index.ts"
+					compatibility_date = "2023-01-01"
+					preview_urls = true
+				`,
+				"src/index.ts": dedent`
+					export default {
+						fetch(request) {
+							return new Response("Hello World!")
+						}
+					}
+				`,
+				"package.json": dedent`
+					{
+						"name": "${workerName}",
+						"version": "0.0.0",
+						"private": true
+					}
+				`,
+			});
+			await helper.run("wrangler triggers deploy");
+			const upload = await helper.run(
+				`wrangler versions upload --message "Upload via e2e test" --tag "e2e-version-with-preview"`
+			);
+			expect(normalize(upload.stdout)).toMatchInlineSnapshot(`
+				"Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: (TIMINGS)
+				Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
+				Worker Version ID: 00000000-0000-0000-0000-000000000000
+				Version Preview URL: https://tmp-e2e-worker-PREVIEW-URL.SUBDOMAIN.workers.dev
+				To deploy this version to production traffic use the command wrangler versions deploy
+				Changes to non-versioned settings (config properties 'logpush' or 'tail_consumers') take effect after your next deployment using the command wrangler versions deploy
+				Changes to triggers (routes, custom domains, cron schedules, etc) must be applied with the command wrangler triggers deploy"
 			`);
 		});
 
@@ -677,10 +681,10 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			const { stdout } = await helper.run(`wrangler delete`);
 
 			expect(normalize(stdout)).toMatchInlineSnapshot(`
-			"? Are you sure you want to delete tmp-e2e-worker-00000000-0000-0000-0000-000000000000? This action cannot be undone.
-			🤖 Using fallback value in non-interactive context: yes
-			Successfully deleted tmp-e2e-worker-00000000-0000-0000-0000-000000000000"
-		`);
+				"? Are you sure you want to delete tmp-e2e-worker-00000000-0000-0000-0000-000000000000? This action cannot be undone.
+				🤖 Using fallback value in non-interactive context: yes
+				Successfully deleted tmp-e2e-worker-00000000-0000-0000-0000-000000000000"
+			`);
 		});
 	}
 );

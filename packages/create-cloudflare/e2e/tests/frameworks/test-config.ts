@@ -30,6 +30,17 @@ function getFrameworkTestConfig(pm: string): NamedFrameworkTestConfig[] {
 				expectedText: "Hello from Cloudflare",
 				previewArgs: ["--host=127.0.0.1"],
 			},
+			verifyDev: {
+				route: "/",
+				expectedText: "Hello from Cloudflare",
+				devArgs: ["--host=127.0.0.1"],
+				configChanges: {
+					vars: {
+						VALUE_FROM_CLOUDFLARE: "Hello React Router",
+					},
+					expectedText: "Hello React Router",
+				},
+			},
 			nodeCompat: false,
 			flags: ["--no-install", "--no-git-init"],
 		},
@@ -334,65 +345,7 @@ function getFrameworkTestConfig(pm: string): NamedFrameworkTestConfig[] {
 			nodeCompat: true,
 		},
 		{
-			name: "remix:pages",
-			argv: ["--platform", "pages"],
-			testCommitMessage: true,
-			timeout: LONG_TIMEOUT,
-			unsupportedPms: ["yarn"],
-			unsupportedOSs: ["win32"],
-			verifyDeploy: {
-				route: "/",
-				expectedText: "Welcome to Remix",
-			},
-			verifyPreview: {
-				previewArgs: ["--inspector-port=0"],
-				route: "/test",
-				expectedText: "C3_TEST",
-			},
-			nodeCompat: false,
-			flags: ["--typescript", "--no-install", "--no-git-init"],
-		},
-		{
-			name: "remix:workers",
-			argv: ["--platform", "workers"],
-			testCommitMessage: true,
-			timeout: LONG_TIMEOUT,
-			unsupportedPms: ["yarn"],
-			unsupportedOSs: ["win32"],
-			verifyDeploy: {
-				route: "/",
-				expectedText: "Welcome to Remix",
-			},
-			verifyPreview: {
-				previewArgs: ["--inspector-port=0"],
-				route: "/test",
-				expectedText: "C3_TEST",
-			},
-			nodeCompat: false,
-			flags: ["--typescript", "--no-install", "--no-git-init"],
-		},
-		{
-			name: "next:pages",
-			argv: ["--platform", "pages"],
-			timeout: LONG_TIMEOUT,
-			testCommitMessage: true,
-			verifyDeploy: {
-				route: "/",
-				expectedText: "Create Next App",
-			},
-			// see https://github.com/cloudflare/next-on-pages/blob/main/packages/next-on-pages/docs/supported.md#operating-systems
-			unsupportedOSs: ["win32"],
-			verifyPreview: {
-				previewArgs: ["--inspector-port=0"],
-				route: "/",
-				expectedText: "Create Next App",
-			},
-			nodeCompat: true,
-			flags: ["--yes", "--no-install", "--import-alias", "@/*"],
-		},
-		{
-			name: "next:workers",
-			argv: ["--platform", "workers"],
+			name: "next",
 			timeout: LONG_TIMEOUT,
 			testCommitMessage: true,
 			flags: ["--yes", "--import-alias", "@/*"],
@@ -624,6 +577,36 @@ function getFrameworkTestConfig(pm: string): NamedFrameworkTestConfig[] {
 				expectedText: "Vite App",
 			},
 			nodeCompat: false,
+		},
+		{
+			name: "waku",
+			testCommitMessage: true,
+			timeout: LONG_TIMEOUT,
+			unsupportedOSs: ["win32"],
+			verifyDeploy: {
+				route: "/",
+				expectedText: "Waku",
+			},
+			verifyPreview: {
+				route: "/",
+				expectedText: "Waku",
+			},
+			nodeCompat: false,
+		},
+		{
+			name: "tanstack-start",
+			testCommitMessage: true,
+			timeout: LONG_TIMEOUT,
+			unsupportedOSs: ["win32"],
+			verifyDeploy: {
+				route: "/",
+				expectedText: "TanStack Start Starter",
+			},
+			verifyPreview: {
+				route: "/",
+				expectedText: "TanStack Start Starter",
+			},
+			nodeCompat: true,
 		},
 	];
 }

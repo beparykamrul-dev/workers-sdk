@@ -5,6 +5,7 @@ import { fetchInternal } from "./internal";
 import type { ComplianceConfig } from "../environment-variables/misc-variables";
 import type { ApiCredentials } from "../user";
 import type { FetchError } from "./errors";
+import type { ErrorData } from "cloudflare/resources/shared";
 import type { RequestInit } from "undici";
 
 // Check out https://api.cloudflare.com/ for API docs.
@@ -30,18 +31,13 @@ export async function fetchResult<ResponseType>(
 	abortSignal?: AbortSignal,
 	apiToken?: ApiCredentials
 ): Promise<ResponseType> {
-	const json = await fetchInternal<FetchResult<ResponseType>>(
-		complianceConfig,
-		resource,
-		init,
-		queryParams,
-		abortSignal,
-		apiToken
-	);
+	const { response: json, status } = await fetchInternal<
+		FetchResult<ResponseType>
+	>(complianceConfig, resource, init, queryParams, abortSignal, apiToken);
 	if (json.success) {
 		return json.result;
 	} else {
-		throwFetchError(resource, json);
+		throwFetchError(resource, json, status);
 	}
 }
 
@@ -53,7 +49,7 @@ export async function fetchGraphqlResult<ResponseType>(
 	init: RequestInit = {},
 	abortSignal?: AbortSignal
 ): Promise<ResponseType> {
-	const json = await fetchInternal<ResponseType>(
+	const { response: json } = await fetchInternal<ResponseType>(
 		complianceConfig,
 		"/graphql",
 		{ ...init, method: "POST" }, //Cloudflare API v4 doesn't allow GETs to /graphql
@@ -86,12 +82,9 @@ export async function fetchListResult<ResponseType>(
 			queryParams = new URLSearchParams(queryParams);
 			queryParams.set("cursor", cursor);
 		}
-		const json = await fetchInternal<FetchResult<ResponseType[]>>(
-			complianceConfig,
-			resource,
-			init,
-			queryParams
-		);
+		const { response: json, status } = await fetchInternal<
+			FetchResult<ResponseType[]>
+		>(complianceConfig, resource, init, queryParams);
 		if (json.success) {
 			results.push(...json.result);
 			if (hasCursor(json.result_info)) {
@@ -100,7 +93,7 @@ export async function fetchListResult<ResponseType>(
 				getMoreResults = false;
 			}
 		} else {
-			throwFetchError(resource, json);
+			throwFetchError(resource, json, status);
 		}
 	}
 	return results;
@@ -126,12 +119,9 @@ export async function fetchPagedListResult<ResponseType>(
 		queryParams = new URLSearchParams(queryParams);
 		queryParams.set("page", String(page));
 
-		const json = await fetchInternal<FetchResult<ResponseType[]>>(
-			complianceConfig,
-			resource,
-			init,
-			queryParams
-		);
+		const { response: json, status } = await fetchInternal<
+			FetchResult<ResponseType[]>
+		>(complianceConfig, resource, init, queryParams);
 		if (json.success) {
 			results.push(...json.result);
 			if (hasMorePages(json.result_info)) {
@@ -140,9 +130,58 @@ export async function fetchPagedListResult<ResponseType>(
 				getMoreResults = false;
 			}
 		} else {
-			throwFetchError(resource, json);
+			throwFetchError(resource, json, status);
 		}
 	}
+	return results;
+}
+
+/**
+ * Make a fetch request for a specific "page" of values using a cursor.
+ * This will make multiple requests sequentially to find the cursor for the desired page.
+ */
+export async function fetchCursorPage<ResponseType>(
+	complianceConfig: ComplianceConfig,
+	resource: string,
+	init: RequestInit = {},
+	queryParams?: URLSearchParams
+): Promise<ResponseType> {
+	let cursor: string | undefined;
+	let results: ResponseType = [] as ResponseType;
+
+	const page = parseInt(queryParams?.get("page") ?? "1", 10);
+	// Remove 'page' to then use cursor
+	queryParams?.delete("page");
+
+	for (let currentPage = 1; currentPage <= page; currentPage++) {
+		const pageQueryParams = new URLSearchParams(queryParams);
+		if (cursor) {
+			pageQueryParams.set("cursor", cursor);
+		}
+
+		const { response: json, status } = await fetchInternal<
+			FetchResult<ResponseType>
+		>(complianceConfig, resource, init, pageQueryParams);
+
+		if (json.success) {
+			if (currentPage === page) {
+				results = json.result;
+			}
+
+			if (hasCursor(json.result_info)) {
+				cursor = json.result_info.cursor;
+			} else {
+				// Requested page is out of bounds
+				if (currentPage < page) {
+					return [] as ResponseType;
+				}
+				break;
+			}
+		} else {
+			throwFetchError(resource, json, status);
+		}
+	}
+
 	return results;
 }
 
@@ -170,7 +209,8 @@ export function hasMorePages(
 
 function throwFetchError(
 	resource: string,
-	response: FetchResult<unknown>
+	response: FetchResult<unknown>,
+	status: number
 ): never {
 	// This is an error from within an MSW handler
 	if (typeof vitest !== "undefined" && !("errors" in response)) {
@@ -186,6 +226,7 @@ function throwFetchError(
 			...response.errors.map((err) => ({ text: renderError(err) })),
 			...(response.messages?.map((text) => ({ text })) ?? []),
 		],
+		status,
 	});
 	// add the first error code directly to this error
 	// so consumers can use it for specific behaviour
@@ -209,15 +250,17 @@ function hasCursor(result_info: unknown): result_info is { cursor: string } {
 	return cursor !== undefined && cursor !== null && cursor !== "";
 }
 
-function renderError(err: FetchError, level = 0): string {
+export function renderError(err: FetchError | ErrorData, level = 0): string {
 	const indent = "  ".repeat(level);
 	const chainedMessages =
-		err.error_chain
-			?.map(
-				(chainedError) =>
-					`\n\n${indent}- ${renderError(chainedError, level + 1)}`
-			)
-			.join("\n") ?? "";
+		"error_chain" in err
+			? err.error_chain
+					?.map(
+						(chainedError) =>
+							`\n\n${indent}- ${renderError(chainedError, level + 1)}`
+					)
+					.join("\n") ?? ""
+			: "";
 	return (
 		(err.code ? `${err.message} [code: ${err.code}]` : err.message) +
 		(err.documentation_url

@@ -1,6 +1,8 @@
 import { http, HttpResponse } from "msw";
+import { dedent } from "../../utils/dedent";
 import { generatePreviewAlias } from "../../versions/upload";
 import { makeApiRequestAsserter } from "../helpers/assert-request";
+import { captureRequestsFrom } from "../helpers/capture-requests-from";
 import { mockAccountId, mockApiToken } from "../helpers/mock-account-id";
 import { mockConsoleMethods } from "../helpers/mock-console";
 import { useMockIsTTY } from "../helpers/mock-istty";
@@ -13,7 +15,10 @@ import { runInTempDir } from "../helpers/run-in-tmp";
 import { runWrangler } from "../helpers/run-wrangler";
 import { toString } from "../helpers/serialize-form-data-entry";
 import { writeWorkerSource } from "../helpers/write-worker-source";
-import { writeWranglerConfig } from "../helpers/write-wrangler-config";
+import {
+	writeRedirectedWranglerConfig,
+	writeWranglerConfig,
+} from "../helpers/write-wrangler-config";
 import type { WorkerMetadata } from "../../deployment-bundle/create-worker-upload-form";
 
 describe("versions upload", () => {
@@ -24,7 +29,7 @@ describe("versions upload", () => {
 	const std = mockConsoleMethods();
 	const assertApiRequest = makeApiRequestAsserter(std);
 
-	function mockGetScript() {
+	function mockGetScript(result?: unknown) {
 		msw.use(
 			http.get(
 				`*/accounts/:accountId/workers/services/:scriptName`,
@@ -32,19 +37,44 @@ describe("versions upload", () => {
 					expect(params.scriptName).toMatch(/^test-name(-test)?/);
 
 					return HttpResponse.json(
-						createFetchResult({
-							default_environment: {
-								script: {
-									last_deployed_from: "wrangler",
+						createFetchResult(
+							result ?? {
+								default_environment: {
+									script: {
+										last_deployed_from: "wrangler",
+									},
 								},
-							},
-						})
+							}
+						)
 					);
 				},
 				{ once: true }
 			)
 		);
 	}
+
+	function mockGetScriptWithTags(tags: string[] | null) {
+		mockGetScript({
+			default_environment: {
+				script: {
+					last_deployed_from: "wrangler",
+					tags,
+				},
+			},
+		});
+	}
+
+	const mockPatchScriptSettings = captureRequestsFrom(
+		http.patch(
+			`*/accounts/:accountId/workers/scripts/:scriptName/script-settings`,
+			async ({ request }) => {
+				return HttpResponse.json(
+					createFetchResult(await request.clone().json())
+				);
+			}
+		)
+	);
+
 	function mockUploadVersion(
 		has_preview: boolean,
 		flakeCount = 1,
@@ -109,7 +139,10 @@ describe("versions upload", () => {
 		await expect(result).resolves.toBeUndefined();
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 500 ms
 			Your Worker has access to the following bindings:
 			Binding                                   Resource
@@ -117,6 +150,34 @@ describe("versions upload", () => {
 			env.TEST (\\"test-string\\")                  Environment Variable
 			env.JSON ({\\"abc\\":\\"def\\",\\"bool\\":true})      Environment Variable
 
+			Uploaded test-name (TIMINGS)
+			Worker Version ID: 51e4886e-2db7-4900-8d38-fbfecfeab993"
+		`);
+	});
+
+	test("should accept script as a positional arg", async () => {
+		mockGetScript();
+		mockUploadVersion(false);
+
+		// Setup
+		writeWranglerConfig({
+			name: "test-name",
+			// i.e. would error if the arg wasn't picked up
+			main: "./nope.js",
+		});
+		writeWorkerSource();
+		setIsTTY(false);
+
+		const result = runWrangler("versions upload index.js");
+
+		await expect(result).resolves.toBeUndefined();
+
+		expect(std.out).toMatchInlineSnapshot(`
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
+			Worker Startup Time: 500 ms
 			Uploaded test-name (TIMINGS)
 			Worker Version ID: 51e4886e-2db7-4900-8d38-fbfecfeab993"
 		`);
@@ -144,7 +205,10 @@ describe("versions upload", () => {
 		await expect(result).resolves.toBeUndefined();
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 500 ms
 			Your Worker has access to the following bindings:
 			Binding                       Resource
@@ -170,7 +234,10 @@ describe("versions upload", () => {
 		await runWrangler("versions upload --preview-alias abcd1234");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 500 ms
 			Uploaded test-name (TIMINGS)
 			Worker Version ID: 51e4886e-2db7-4900-8d38-fbfecfeab993
@@ -195,12 +262,15 @@ describe("versions upload", () => {
 		writeWorkerSource();
 		setIsTTY(false);
 
-		const result = runWrangler("versions upload");
+		const result = runWrangler("versions upload", { WRANGLER_LOG: "debug" });
 
 		await expect(result).resolves.toBeUndefined();
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 500 ms
 			Your Worker has access to the following bindings:
 			Binding                       Resource
@@ -210,7 +280,7 @@ describe("versions upload", () => {
 			Worker Version ID: 51e4886e-2db7-4900-8d38-fbfecfeab993"
 		`);
 
-		expect(std.info).toContain("Retrying API call after error...");
+		expect(std.debug).toContain("Retrying API call after error...");
 	});
 
 	test("correctly detects python workers", async () => {
@@ -237,7 +307,10 @@ describe("versions upload", () => {
 		});
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"┌─┬─┬─┐
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			┌─┬─┬─┐
 			│ Name │ Type │ Size │
 			├─┼─┼─┤
 			│ another.py │ python │ xx KiB │
@@ -252,11 +325,391 @@ describe("versions upload", () => {
 		`);
 	});
 
+	describe("Service and environment tagging", () => {
+		beforeEach(() => {
+			msw.resetHandlers();
+
+			mockUploadVersion(true);
+			mockGetWorkerSubdomain({
+				enabled: true,
+				previews_enabled: true,
+				expectedScriptName: false,
+			});
+			mockSubDomainRequest();
+			writeWorkerSource();
+			setIsTTY(false);
+		});
+
+		test("has environments, no existing tags, top-level env", async () => {
+			mockGetScriptWithTags(null);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["cf:service=test-name"],
+			});
+		});
+
+		test("has environments, no existing tags, named env", async () => {
+			mockGetScriptWithTags(null);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["cf:service=test-name", "cf:environment=production"],
+			});
+		});
+
+		test("has environments, missing tags, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag"]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name"],
+			});
+		});
+
+		test("has environments, missing tags, named env", async () => {
+			mockGetScriptWithTags(["some-tag"]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+		});
+
+		test("has environments, missing environment tag, named env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=test-name"]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+		});
+
+		test("has environments, stale service tag, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=some-other-service"]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name"],
+			});
+		});
+
+		test("has environments, stale service tag, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=production",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+		});
+
+		test("has environments, stale environment tag, top-level env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=some-other-env",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name"],
+			});
+		});
+
+		test("has environments, stale environment tag, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=some-other-env",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+		});
+
+		test("has environments, has expected tags, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=test-name"]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			expect(patchScriptSettings.requests.length).toBe(0);
+		});
+
+		test("has environments, has expected tags, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			expect(patchScriptSettings.requests.length).toBe(0);
+		});
+
+		test("no environments", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=some-other-env",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag"],
+			});
+		});
+
+		test("no top-level name", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=undefined"]);
+
+			writeWranglerConfig({
+				name: undefined,
+				main: "./index.js",
+				env: {
+					production: {
+						name: "test-name-production",
+					},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag"],
+			});
+
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mNo top-level \`name\` has been defined in Wrangler configuration. Add a top-level \`name\` to group this Worker together with its sibling environments in the Cloudflare dashboard.[0m
+
+				"
+			`);
+		});
+
+		test("environments with redirected config", async () => {
+			mockGetScriptWithTags(["some-tag"]);
+
+			writeWranglerConfig(
+				{
+					name: "test-name",
+					main: "./index.js",
+					env: {
+						production: {
+							name: "test-name-production",
+						},
+					},
+				},
+				"./wrangler.toml"
+			);
+
+			writeRedirectedWranglerConfig(
+				{
+					name: "test-name-production",
+					main: "../index.js",
+					userConfigPath: "./wrangler.toml",
+					topLevelName: "test-name",
+					targetEnvironment: "production",
+					definedEnvironments: ["production"],
+				},
+				"./dist/wrangler.json"
+			);
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("versions upload");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+
+			expect(std.info).toContain(dedent`
+				Using redirected Wrangler configuration.
+				 - Configuration being used: "dist/wrangler.json"
+				 - Original user's configuration: "wrangler.toml"
+				 - Deploy configuration file: ".wrangler/deploy/config.json"`);
+		});
+
+		test("displays warning when error updating tags", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=some-other-env",
+			]);
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = captureRequestsFrom(
+				http.patch(
+					`*/accounts/:accountId/workers/scripts/:scriptName/script-settings`,
+					() => HttpResponse.error()
+				)
+			)();
+
+			await runWrangler("versions upload --env production");
+
+			await expect(patchScriptSettings.requests[0].json()).resolves.toEqual({
+				tags: ["some-tag", "cf:service=test-name", "cf:environment=production"],
+			});
+
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mCould not apply service and environment tags. This Worker will not appear grouped together with its sibling environments in the Cloudflare dashboard.[0m
+
+				"
+			`);
+		});
+	});
+
 	describe("multi-env warning", () => {
 		it("should warn if the wrangler config contains environments but none was specified in the command", async () => {
 			mockGetScript();
 			mockUploadVersion(true);
-			mockGetWorkerSubdomain({ enabled: true, previews_enabled: false });
+			mockPatchScriptSettings();
+			mockGetWorkerSubdomain({
+				enabled: true,
+				previews_enabled: false,
+				useServiceEnvironments: false,
+			});
 
 			// Setup
 			writeWranglerConfig({
@@ -288,10 +741,11 @@ describe("versions upload", () => {
 		it("should not warn if the wrangler config contains environments and one was specified in the command", async () => {
 			mockGetScript();
 			mockUploadVersion(true);
+			mockPatchScriptSettings();
 			mockGetWorkerSubdomain({
 				enabled: true,
 				previews_enabled: false,
-				legacyEnv: true,
+				useServiceEnvironments: false,
 				env: "test",
 			});
 
@@ -333,11 +787,131 @@ describe("versions upload", () => {
 			expect(std.warn).toMatchInlineSnapshot(`""`);
 		});
 	});
+
+	describe("keep_vars", () => {
+		beforeEach(() => {
+			mockGetScript();
+			mockGetWorkerSubdomain({ enabled: true, previews_enabled: false });
+			writeWorkerSource();
+			setIsTTY(false);
+		});
+
+		test("should include plain_text and json in keep_bindings when keep_vars is true", async () => {
+			const mockUploadVersionCapture = captureRequestsFrom(
+				http.post(
+					`*/accounts/:accountId/workers/scripts/:scriptName/versions`,
+					async () => {
+						return HttpResponse.json(
+							createFetchResult({
+								id: "version-id",
+								startup_time_ms: 500,
+								metadata: {
+									has_preview: false,
+								},
+							})
+						);
+					}
+				)
+			)();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				keep_vars: true,
+			});
+
+			await runWrangler("versions upload");
+
+			const request = mockUploadVersionCapture.requests[0];
+			const formBody = await request.clone().formData();
+			const metadata = JSON.parse(
+				await toString(formBody.get("metadata"))
+			) as WorkerMetadata;
+
+			expect(metadata.keep_bindings).toEqual(
+				expect.arrayContaining(["plain_text", "json"])
+			);
+		});
+
+		test("should not include plain_text and json in keep_bindings when keep_vars is false", async () => {
+			const mockUploadVersionCapture = captureRequestsFrom(
+				http.post(
+					`*/accounts/:accountId/workers/scripts/:scriptName/versions`,
+					async () => {
+						return HttpResponse.json(
+							createFetchResult({
+								id: "version-id",
+								startup_time_ms: 500,
+								metadata: {
+									has_preview: false,
+								},
+							})
+						);
+					}
+				)
+			)();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				keep_vars: false,
+			});
+
+			await runWrangler("versions upload");
+
+			const request = mockUploadVersionCapture.requests[0];
+			const formBody = await request.clone().formData();
+			const metadata = JSON.parse(
+				await toString(formBody.get("metadata"))
+			) as WorkerMetadata;
+
+			expect(metadata.keep_bindings).not.toEqual(
+				expect.arrayContaining(["plain_text", "json"])
+			);
+		});
+
+		test("should not include plain_text and json in keep_bindings when keep_vars is not provided", async () => {
+			const mockUploadVersionCapture = captureRequestsFrom(
+				http.post(
+					`*/accounts/:accountId/workers/scripts/:scriptName/versions`,
+					async () => {
+						return HttpResponse.json(
+							createFetchResult({
+								id: "version-id",
+								startup_time_ms: 500,
+								metadata: {
+									has_preview: false,
+								},
+							})
+						);
+					}
+				)
+			)();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+			});
+
+			await runWrangler("versions upload");
+
+			const request = mockUploadVersionCapture.requests[0];
+			const formBody = await request.clone().formData();
+			const metadata = JSON.parse(
+				await toString(formBody.get("metadata"))
+			) as WorkerMetadata;
+
+			expect(metadata.keep_bindings).not.toEqual(
+				expect.arrayContaining(["plain_text", "json"])
+			);
+		});
+	});
 });
 
 const mockExecSync = vi.fn();
 
 describe("generatePreviewAlias", () => {
+	mockConsoleMethods();
 	vi.mock("child_process", () => ({
 		// eslint-disable-next-line @typescript-eslint/no-explicit-any
 		execSync: (...args: any[]) => mockExecSync(...args),

@@ -1,9 +1,11 @@
 import assert from "node:assert";
+import isCI from "is-ci";
 import dedent from "ts-dedent";
 import { fetch } from "undici";
 import {
 	afterAll,
 	afterEach,
+	beforeAll,
 	beforeEach,
 	describe,
 	expect,
@@ -13,14 +15,10 @@ import {
 import { CLOUDFLARE_ACCOUNT_ID } from "./helpers/account-id";
 import { WranglerE2ETestHelper } from "./helpers/e2e-wrangler-test";
 import { generateResourceName } from "./helpers/generate-resource-name";
-import { normalizeOutput } from "./helpers/normalize";
+import { normalizeOutput, validateAssetUploadLogs } from "./helpers/normalize";
 import { retry } from "./helpers/retry";
 
 const TIMEOUT = 50_000;
-const normalize = (str: string) =>
-	normalizeOutput(str, {
-		[CLOUDFLARE_ACCOUNT_ID]: "CLOUDFLARE_ACCOUNT_ID",
-	}).replaceAll(/^Author:.*$/gm, "Author:      person@example.com");
 
 describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 	"deployments",
@@ -31,7 +29,6 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 		// Seeded files will leak between tests.
 		const workerName = generateResourceName();
 		const helper = new WranglerE2ETestHelper();
-		let deployedUrl: string;
 
 		afterAll(async () => {
 			// clean up user Worker after all tests
@@ -62,11 +59,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 
 			const output = await helper.run(`wrangler deploy`);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const response = await retry(
 				(resp) => !resp.ok,
@@ -78,16 +71,16 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 		it("lists 1 deployment", async () => {
 			const output = await helper.run(`wrangler deployments list`);
 
-			expect(normalize(output.stdout)).toMatchInlineSnapshot(`
-			"Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Upload
-			Message:     Automatic deployment on upload.
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -"
-		`);
+			expect(normalizeOutput(output.stdout)).toMatchInlineSnapshot(`
+				"Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Upload
+				Message:     Automatic deployment on upload.
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -"
+			`);
 		});
 
 		it("modifies & deploys a Worker", async () => {
@@ -101,11 +94,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 			});
 			const output = await helper.run(`wrangler deploy`);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const response = await retry(
 				(resp) => !resp.ok,
@@ -116,93 +105,93 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 
 		it("lists 2 deployments", async () => {
 			const dep = await helper.run(`wrangler deployments list`);
-			expect(normalize(dep.stdout)).toMatchInlineSnapshot(`
-			"Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Upload
-			Message:     Automatic deployment on upload.
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -
-			Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Unknown (deployment)
-			Message:     -
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -"
-		`);
+			expect(normalizeOutput(dep.stdout)).toMatchInlineSnapshot(`
+				"Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Upload
+				Message:     Automatic deployment on upload.
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -
+				Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Unknown (deployment)
+				Message:     -
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -"
+			`);
 		});
 
 		it("rolls back", async () => {
 			const output = await helper.run(
 				`wrangler rollback --message "A test message"`
 			);
-			expect(normalize(output.stdout)).toMatchInlineSnapshot(`
-			"├ Fetching latest deployment
-			│
-			├ Your current deployment has 1 version(s):
-			│
-			│ (100%) 00000000-0000-0000-0000-000000000000
-			│       Created:  TIMESTAMP
-			│           Tag:  -
-			│       Message:  -
-			│
-			├ Finding latest stable Worker Version to rollback to
-			│
-			│
-			? Please provide an optional message for this rollback (120 characters max)
-			🤖 Using default value in non-interactive context: A test message
-			│
-			├  WARNING  You are about to rollback to Worker Version 00000000-0000-0000-0000-000000000000.
-			│ This will immediately replace the current deployment and become the active deployment across all your deployed triggers.
-			│ However, your local development environment will not be affected by this rollback.
-			│ Rolling back to a previous deployment will not rollback any of the bound resources (Durable Object, D1, R2, KV, etc).
-			│
-			│ (100%) 00000000-0000-0000-0000-000000000000
-			│       Created:  TIMESTAMP
-			│           Tag:  -
-			│       Message:  -
-			│
-			? Are you sure you want to deploy this Worker Version to 100% of traffic?
-			🤖 Using fallback value in non-interactive context: yes
-			Performing rollback...
-			│
-			╰  SUCCESS  Worker Version 00000000-0000-0000-0000-000000000000 has been deployed to 100% of traffic.
-			Current Version ID: 00000000-0000-0000-0000-000000000000"
-		`);
+			expect(normalizeOutput(output.stdout)).toMatchInlineSnapshot(`
+				"├ Fetching latest deployment
+				│
+				├ Your current deployment has 1 version(s):
+				│
+				│ (100%) 00000000-0000-0000-0000-000000000000
+				│       Created:  TIMESTAMP
+				│           Tag:  -
+				│       Message:  -
+				│
+				├ Finding latest stable Worker Version to rollback to
+				│
+				│
+				? Please provide an optional message for this rollback (120 characters max)
+				🤖 Using default value in non-interactive context: A test message
+				│
+				├  WARNING  You are about to rollback to Worker Version 00000000-0000-0000-0000-000000000000.
+				│ This will immediately replace the current deployment and become the active deployment across all your deployed triggers.
+				│ However, your local development environment will not be affected by this rollback.
+				│ Rolling back to a previous deployment will not rollback any of the bound resources (Durable Object, D1, R2, KV, etc).
+				│
+				│ (100%) 00000000-0000-0000-0000-000000000000
+				│       Created:  TIMESTAMP
+				│           Tag:  -
+				│       Message:  -
+				│
+				? Are you sure you want to deploy this Worker Version to 100% of traffic?
+				🤖 Using fallback value in non-interactive context: yes
+				Performing rollback...
+				│
+				╰  SUCCESS  Worker Version 00000000-0000-0000-0000-000000000000 has been deployed to 100% of traffic.
+				Current Version ID: 00000000-0000-0000-0000-000000000000"
+			`);
 		});
 
 		it("lists deployments", async () => {
 			const dep = await helper.run(`wrangler deployments list`);
-			expect(normalize(dep.stdout)).toMatchInlineSnapshot(`
-			"Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Upload
-			Message:     Automatic deployment on upload.
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -
-			Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Unknown (deployment)
-			Message:     -
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -
-			Created:     TIMESTAMP
-			Author:      person@example.com
-			Source:      Unknown (deployment)
-			Message:     A test message
-			Version(s):  (100%) 00000000-0000-0000-0000-000000000000
-			                 Created:  TIMESTAMP
-			                     Tag:  -
-			                 Message:  -"
-		`);
+			expect(normalizeOutput(dep.stdout)).toMatchInlineSnapshot(`
+				"Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Upload
+				Message:     Automatic deployment on upload.
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -
+				Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Unknown (deployment)
+				Message:     -
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -
+				Created:     TIMESTAMP
+				Author:      person@example.com
+				Source:      Unknown (deployment)
+				Message:     A test message
+				Version(s):  (100%) 00000000-0000-0000-0000-000000000000
+				                 Created:  TIMESTAMP
+				                     Tag:  -
+				                 Message:  -"
+			`);
 		});
 	}
 );
@@ -294,30 +283,13 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("Workers + Assets deployment", () => {
 
 			// deploy user Worker && verify output
 			const output = await helper.run(`wrangler deploy`);
-			const normalizedStdout = normalize(output.stdout);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
-			expect(normalizedStdout).toEqual(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
-  https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
-
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				// Tests html_handling = "auto_trailing_slash" (default):
@@ -381,33 +353,13 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
 			// deploy user Worker && verify output
 			const output = await helper.run(`wrangler deploy`);
-			const normalizedStdout = normalize(output.stdout);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
-			expect(normalizedStdout).toContain(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Your Worker has access to the following bindings:
-Binding            Resource
-env.ASSETS         Assets
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
-  https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
-
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				// because html handling has now been set to "none", only exact matches will be served
@@ -458,38 +410,14 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			const output = await helper.run(`wrangler deploy`, {
 				debug: true,
 			});
-			const normalizedStdout = normalize(output.stdout);
 
-			expect(normalizedStdout).toContain(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir`);
-			// turns out these files are read in a diff order in Windows
-			// therefore asserting on each file individually :sigh:
-			expect(normalizedStdout).toContain("/404.html");
-			expect(normalizedStdout).toContain("/index.html");
-			expect(normalizedStdout).toContain("/[boop].html");
-			expect(normalizedStdout).toContain("🌀 Starting asset upload...");
-			expect(normalizedStdout)
-				.toContain(`🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html`);
-			expect(normalizedStdout).toContain("Uploaded 1 of 3 assets");
-			expect(normalizedStdout).toContain("Uploaded 2 of 3 assets");
-			expect(normalizedStdout).toContain("Uploaded 3 of 3 assets");
-			// since we can't guarantee the order in which the files are uploaded,
-			// we need to check the listing of the uploaded files separately
-			expect(normalizedStdout).toContain("✨ /[boop].html");
-			expect(normalizedStdout).toContain("✨ /index.html");
-			expect(normalizedStdout).toContain("✨ /404.html");
-			expect(normalizedStdout).toContain(
-				"✨ Success! Uploaded 3 files (TIMINGS)"
+			validateAssetUploadLogs(
+				output,
+				["/404.html", "/index.html", "/[boop].html"],
+				{ includeDebug: true }
 			);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				// Tests html_handling = "auto_trailing_slash" (default):
@@ -548,33 +476,13 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
 			// deploy user Worker && verify output
 			const output = await helper.run(`wrangler deploy`);
-			const normalizedStdout = normalize(output.stdout);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
-			expect(normalizedStdout).toContain(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Your Worker has access to the following bindings:
-Binding            Resource
-env.ASSETS         Assets
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
-  https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
-
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				{
@@ -619,36 +527,16 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
 			// deploy user Worker && verify output
 			const output = await helper.run(`wrangler deploy`);
-			const normalizedStdout = normalize(output.stdout);
 
-			expect(normalizedStdout).toContain(dedent`
-				🌀 Building list of assets...
-				✨ Read 7 files from the assets directory /tmpdir
-				🌀 Starting asset upload...
-				🌀 Found 5 new or modified static assets to upload. Proceeding with upload...
-				+ /404.html
-				+ /api/index.html
-				+ /index.html
-				+ /api/assets/test.html
-				+ /[boop].html
-			`);
-			expect(normalizedStdout).toContain(dedent`
-				✨ Success! Uploaded 5 files (TIMINGS)
-				Total Upload: xx KiB / gzip: xx KiB
-				Your Worker has access to the following bindings:
-				Binding            Resource
-				env.ASSETS         Assets
-				Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-				Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
-				  https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
-				Current Version ID: 00000000-0000-0000-0000-000000000000
-			`);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/api/index.html",
+				"/index.html",
+				"/api/assets/test.html",
+				"/[boop].html",
+			]);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				{ path: "/index.html", content: "<h1>index.html</h1>" },
@@ -716,7 +604,7 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			let output = await helper.run(
 				`wrangler dispatch-namespace create ${dispatchNamespaceName}`
 			);
-			let normalizedStdout = normalize(output.stdout);
+			let normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toContain(
 				`Created dispatch namespace "tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000" with ID "00000000-0000-0000-0000-000000000000"`
 			);
@@ -725,28 +613,17 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			output = await helper.run(
 				`wrangler deploy --dispatch-namespace ${dispatchNamespaceName}`
 			);
-			normalizedStdout = normalize(output.stdout);
-			expect(normalizedStdout).toEqual(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-  Dispatch Namespace: tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
 			// deploy dispatch Worker && verify output
 			output = await helper.run(
 				`wrangler deploy -c dispatch-worker/wrangler.toml`
 			);
-			normalizedStdout = normalize(output.stdout);
+			normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toEqual(`Total Upload: xx KiB / gzip: xx KiB
 Your Worker has access to the following bindings:
 Binding                                                                   Resource
@@ -756,11 +633,7 @@ Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
   https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
 Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				// Tests html_handling = "auto_trailing_slash" (default):
@@ -826,7 +699,7 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			let output = await helper.run(
 				`wrangler dispatch-namespace create ${dispatchNamespaceName}`
 			);
-			let normalizedStdout = normalize(output.stdout);
+			let normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toContain(
 				`Created dispatch namespace "tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000" with ID "00000000-0000-0000-0000-000000000000"`
 			);
@@ -835,31 +708,17 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			output = await helper.run(
 				`wrangler deploy --dispatch-namespace ${dispatchNamespaceName}`
 			);
-			normalizedStdout = normalize(output.stdout);
-			expect(normalizedStdout).toContain(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Your Worker has access to the following bindings:
-Binding            Resource
-env.ASSETS         Assets
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-  Dispatch Namespace: tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
 			// deploy dispatch Worker && verify output
 			output = await helper.run(
 				`wrangler deploy -c dispatch-worker/wrangler.toml`
 			);
-			normalizedStdout = normalize(output.stdout);
+			normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toEqual(`Total Upload: xx KiB / gzip: xx KiB
 Your Worker has access to the following bindings:
 Binding                                                                   Resource
@@ -869,11 +728,7 @@ Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
   https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
 Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				// because html handling has now been set to "none", only exact matches will be served
@@ -937,7 +792,7 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			let output = await helper.run(
 				`wrangler dispatch-namespace create ${dispatchNamespaceName}`
 			);
-			let normalizedStdout = normalize(output.stdout);
+			let normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toContain(
 				`Created dispatch namespace "tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000" with ID "00000000-0000-0000-0000-000000000000"`
 			);
@@ -946,31 +801,17 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			output = await helper.run(
 				`wrangler deploy --dispatch-namespace ${dispatchNamespaceName}`
 			);
-			normalizedStdout = normalize(output.stdout);
-			expect(normalizedStdout).toContain(`🌀 Building list of assets...
-✨ Read 3 files from the assets directory /tmpdir
-🌀 Starting asset upload...
-🌀 Found 3 new or modified static assets to upload. Proceeding with upload...
-+ /404.html
-+ /index.html
-+ /[boop].html
-Uploaded 1 of 3 assets
-Uploaded 2 of 3 assets
-Uploaded 3 of 3 assets
-✨ Success! Uploaded 3 files (TIMINGS)
-Total Upload: xx KiB / gzip: xx KiB
-Your Worker has access to the following bindings:
-Binding            Resource
-env.ASSETS         Assets
-Uploaded tmp-e2e-worker-00000000-0000-0000-0000-000000000000 (TIMINGS)
-  Dispatch Namespace: tmp-e2e-dispatch-00000000-0000-0000-0000-000000000000
-Current Version ID: 00000000-0000-0000-0000-000000000000`);
+			validateAssetUploadLogs(output, [
+				"/404.html",
+				"/index.html",
+				"/[boop].html",
+			]);
 
 			// deploy dispatch Worker && verify output
 			output = await helper.run(
 				`wrangler deploy -c dispatch-worker/wrangler.toml`
 			);
-			normalizedStdout = normalize(output.stdout);
+			normalizedStdout = normalizeOutput(output.stdout);
 			expect(normalizedStdout).toEqual(`Total Upload: xx KiB / gzip: xx KiB
 Your Worker has access to the following bindings:
 Binding                                                                   Resource
@@ -980,11 +821,7 @@ Deployed tmp-e2e-worker-00000000-0000-0000-0000-000000000000 triggers (TIMINGS)
   https://tmp-e2e-worker-00000000-0000-0000-0000-000000000000.SUBDOMAIN.workers.dev
 Current Version ID: 00000000-0000-0000-0000-000000000000`);
 
-			const match = output.stdout.match(
-				/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-			);
-			assert(match?.groups);
-			const deployedUrl = match.groups.url;
+			const deployedUrl = getDeployedUrl(output);
 
 			const testCases: AssetTestCase[] = [
 				{
@@ -1003,11 +840,21 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 			await checkAssets(testCases, deployedUrl);
 		});
 	});
+});
 
-	describe("durable objects [containers]", () => {
-		beforeEach(async () => {
-			await helper.seed({
-				"wrangler.toml": dedent`
+const skipContainersTest =
+	!CLOUDFLARE_ACCOUNT_ID || (isCI && process.platform !== "linux");
+describe.skipIf(skipContainersTest)("containers", () => {
+	let helper: WranglerE2ETestHelper;
+	let workerName: string;
+	let applicationId: string | undefined;
+	let deployedUrl: string;
+
+	beforeAll(async () => {
+		helper = new WranglerE2ETestHelper();
+		workerName = generateResourceName();
+		await helper.seed({
+			"wrangler.toml": dedent`
 						name = "${workerName}"
 						main = "src/index.ts"
 						compatibility_date = "2023-01-01"
@@ -1020,14 +867,36 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
 						[[containers]]
 						name = "e2e-test-${workerName}"
 						class_name = "MyDurableObject"
-						image = "registry.cloudchamber.cfdata.org/e2e-test:1.0"
+						image = "./Dockerfile"
 						max_instances = 1
 
 						[[migrations]]
 						tag = "v1"
 						new_sqlite_classes = ["MyDurableObject"]
+
+						[observability]
+						enabled = true
 				`,
-				"src/index.ts": dedent`
+			"container/index.js": dedent`
+				const { createServer } = require("http");
+
+				const server = createServer((req, res) => {
+				  res.writeHead(200, { 'Content-Type': 'text/plain' });
+				  res.end('hello from container');
+				});
+
+				server.listen(80, () => {
+				  console.log('Server running on port 80');
+				});
+				`,
+			Dockerfile: dedent`
+				FROM node:18-slim
+				WORKDIR /app
+				COPY container/index.js .
+				CMD ["node", "index.js"]
+				EXPOSE 80
+				`,
+			"src/index.ts": dedent`
               export default {
                 async fetch(req, env) {
                   const url = new URL(req.url)
@@ -1063,47 +932,66 @@ Current Version ID: 00000000-0000-0000-0000-000000000000`);
                   return this.ctx.container.getTcpPort(80).fetch(new Request("http://foo"));
                 }
               }`,
-			});
 		});
+	});
 
-		it(
-			"can fetch DO container",
-			{ timeout: 60 * 3 * 1000, retry: 3 },
+	afterAll(async () => {
+		// clean up user Worker after each test
+		const deleteWorker = helper.run(`wrangler delete`);
+		const deleteContainer = helper.run(
+			`wrangler containers delete ${applicationId}`
+		);
+		await Promise.allSettled([deleteWorker, deleteContainer]);
+	});
+
+	it(
+		"won't rebuild unchanged containers",
+		{ timeout: 60 * 2 * 1000 },
+		async () => {
+			const outputOne = await helper.run(`wrangler deploy`);
+
+			deployedUrl = getDeployedUrl(outputOne);
+
+			const matchApplicationId = outputOne.stdout.match(
+				/([(]Application ID: (?<applicationId>.+?)[)])/
+			);
+			applicationId = matchApplicationId?.groups?.applicationId;
+			assert(matchApplicationId?.groups);
+
+			const outputTwo = await helper.run(`wrangler deploy`);
+			expect(outputTwo.stdout).toContain(`No changes to be made`);
+		}
+	);
+
+	it("can fetch DO container", { timeout: 60 * 2 * 1000 }, async () => {
+		await vi.waitFor(
 			async () => {
-				const output = await helper.run(`wrangler deploy`);
-
-				const match = output.stdout.match(
-					/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
-				);
-				assert(match?.groups);
-				const matchApplicationId = output.stdout.match(
-					/([(]Application ID: (?<applicationId>.+?)[)])/
-				);
-				assert(matchApplicationId?.groups);
-				const url = match.groups.url;
-				try {
-					await vi.waitFor(
-						async () => {
-							const response = await fetch(`${url}/do`);
-							if (!response.ok) {
-								throw new Error(
-									"Durable object transient error: " + (await response.text())
-								);
-							}
-
-							expect(await response.text()).toEqual("hello from container");
-						},
-
-						// big timeout for containers
-						// (3m)
-						{ timeout: 60 * 3 * 1000, interval: 1000 }
-					);
-				} finally {
-					await helper.run(
-						`wrangler containers delete ${matchApplicationId.groups.applicationId}`
+				const response = await fetch(`${deployedUrl}/do`, {
+					signal: AbortSignal.timeout(5_000),
+				});
+				if (!response.ok) {
+					throw new Error(
+						"Durable object transient error: " + (await response.text())
 					);
 				}
-			}
+
+				expect(await response.text()).toEqual("hello from container");
+			},
+
+			// big timeout for containers
+			// (3m)
+			{ timeout: 60 * 2 * 1000, interval: 1000 }
 		);
 	});
 });
+
+/**
+ * Extracts the deployed URL from the output of a Wrangler command.
+ */
+function getDeployedUrl(output: { stdout: string }) {
+	const match = output.stdout.match(
+		/(?<url>https:\/\/tmp-e2e-.+?\..+?\.workers\.dev)/
+	);
+	assert(match?.groups);
+	return match.groups.url;
+}

@@ -56,7 +56,7 @@ export async function usingLocalSecretsStoreSecretAPI<T>(
 export const secretsStoreStoreCreateCommand = createCommand({
 	metadata: {
 		description: "Create a store within an account",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["name"],
@@ -77,7 +77,7 @@ export const secretsStoreStoreCreateCommand = createCommand({
 		let store: { id: string };
 		logger.log(`🔐 Creating store... (Name: ${args.name})`);
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			store = await createStore(config, accountId, { name: args.name });
 		} else {
 			throw new UserError(
@@ -92,7 +92,7 @@ export const secretsStoreStoreCreateCommand = createCommand({
 export const secretsStoreStoreDeleteCommand = createCommand({
 	metadata: {
 		description: "Delete a store within an account",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -112,7 +112,7 @@ export const secretsStoreStoreDeleteCommand = createCommand({
 	async handler(args, { config }) {
 		logger.log(`🔐 Deleting store... (Name: ${args.storeId})`);
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			await deleteStore(config, accountId, args.storeId);
 		} else {
 			throw new UserError(
@@ -127,7 +127,7 @@ export const secretsStoreStoreDeleteCommand = createCommand({
 export const secretsStoreStoreListCommand = createCommand({
 	metadata: {
 		description: "List stores within an account",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	args: {
@@ -158,7 +158,7 @@ export const secretsStoreStoreListCommand = createCommand({
 
 		let stores: Store[];
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			stores = await listStores(config, accountId, urlParams);
 		} else {
 			throw new UserError(
@@ -191,7 +191,7 @@ export const secretsStoreStoreListCommand = createCommand({
 export const secretsStoreSecretListCommand = createCommand({
 	metadata: {
 		description: "List secrets within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -235,7 +235,7 @@ export const secretsStoreSecretListCommand = createCommand({
 
 		let secrets: Secret[];
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			secrets = await listSecrets(config, accountId, args.storeId, urlParams);
 		} else {
 			secrets = (
@@ -281,7 +281,7 @@ export const secretsStoreSecretListCommand = createCommand({
 export const secretsStoreSecretGetCommand = createCommand({
 	metadata: {
 		description: "Get a secret within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -313,7 +313,7 @@ export const secretsStoreSecretGetCommand = createCommand({
 
 		let secret: Secret;
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			secret = await getSecret(config, accountId, args.storeId, args.secretId);
 		} else {
 			const name = await usingLocalSecretsStoreSecretAPI(
@@ -354,7 +354,7 @@ export const secretsStoreSecretGetCommand = createCommand({
 export const secretsStoreSecretCreateCommand = createCommand({
 	metadata: {
 		description: "Create a secret within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -421,7 +421,7 @@ export const secretsStoreSecretCreateCommand = createCommand({
 
 		let secrets: Secret[];
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			secrets = await createSecret(config, accountId, args.storeId, {
 				name: args.name,
 				value: secretValue,
@@ -476,7 +476,7 @@ export const secretsStoreSecretCreateCommand = createCommand({
 export const secretsStoreSecretUpdateCommand = createCommand({
 	metadata: {
 		description: "Update a secret within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -548,7 +548,7 @@ export const secretsStoreSecretUpdateCommand = createCommand({
 
 		let secret: Secret;
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			secret = await updateSecret(
 				config,
 				accountId,
@@ -601,7 +601,7 @@ export const secretsStoreSecretUpdateCommand = createCommand({
 export const secretsStoreSecretDeleteCommand = createCommand({
 	metadata: {
 		description: "Delete a secret within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -632,7 +632,7 @@ export const secretsStoreSecretDeleteCommand = createCommand({
 		logger.log(`🔐 Deleting secret... (ID: ${args.secretId})`);
 
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			await deleteSecret(config, accountId, args.storeId, args.secretId);
 		} else {
 			await usingLocalSecretsStoreSecretAPI(
@@ -650,7 +650,7 @@ export const secretsStoreSecretDeleteCommand = createCommand({
 export const secretsStoreSecretDuplicateCommand = createCommand({
 	metadata: {
 		description: "Duplicate a secret within a store",
-		status: "alpha",
+		status: "open-beta",
 		owner: "Product: SSL",
 	},
 	positionalArgs: ["store-id"],
@@ -698,7 +698,7 @@ export const secretsStoreSecretDuplicateCommand = createCommand({
 
 		let duplicatedSecret: Secret;
 		if (args.remote) {
-			const accountId = config.account_id || (await getAccountId(config));
+			const accountId = await getAccountId(config);
 			duplicatedSecret = await duplicateSecret(
 				config,
 				accountId,

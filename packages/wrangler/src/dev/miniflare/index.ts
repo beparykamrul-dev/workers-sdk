@@ -3,28 +3,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { getDevContainerImageName } from "@cloudflare/containers-shared";
 import { Log, LogLevel } from "miniflare";
-import {
-	EXTERNAL_AI_WORKER_NAME,
-	EXTERNAL_AI_WORKER_SCRIPT,
-	getAIFetcher,
-} from "../../ai/fetcher";
 import { ModuleTypeToRuleType } from "../../deployment-bundle/module-collection";
 import { withSourceURLs } from "../../deployment-bundle/source-url";
-import {
-	EXTERNAL_IMAGES_WORKER_NAME,
-	EXTERNAL_IMAGES_WORKER_SCRIPT,
-	getImagesRemoteFetcher,
-} from "../../images/fetcher";
 import { logger } from "../../logger";
+import { getSourceMappedString } from "../../sourcemap";
 import { updateCheck } from "../../update-check";
 import { warnOrError } from "../../utils/print-bindings";
-import {
-	EXTERNAL_VECTORIZE_WORKER_NAME,
-	EXTERNAL_VECTORIZE_WORKER_SCRIPT,
-	MakeVectorizeFetcher,
-} from "../../vectorize/fetcher";
 import { getClassNamesWhichUseSQLite } from "../class-names-sqlite";
-import { handleRuntimeStdioWithStructuredLogs } from "./stdio";
 import type { ServiceFetch } from "../../api";
 import type { AssetsOptions } from "../../assets";
 import type { Config } from "../../config";
@@ -50,6 +35,7 @@ import type {
 	MiniflareOptions,
 	RemoteProxyConnectionString,
 	SourceOptions,
+	WorkerdStructuredLog,
 	WorkerOptions,
 	WorkerRegistry,
 } from "miniflare";
@@ -99,8 +85,6 @@ export interface ConfigBundle {
 	services: Config["services"] | undefined;
 	tails: Config["tail_consumers"] | undefined;
 	serviceBindings: Record<string, ServiceFetch>;
-	bindVectorizeToProd: boolean;
-	imagesLocalMode: boolean;
 	testScheduled: boolean;
 	containerDOClassNames: Set<string> | undefined;
 	containerBuildId: string | undefined;
@@ -223,45 +207,40 @@ function getRemoteId(id: string | symbol | undefined): string | null {
 }
 
 function kvNamespaceEntry(
-	{ binding, id: originalId, experimental_remote }: CfKvNamespace,
+	{ binding, id: originalId, remote }: CfKvNamespace,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
 	string,
 	{ id: string; remoteProxyConnectionString?: RemoteProxyConnectionString },
 ] {
 	const id = getRemoteId(originalId) ?? binding;
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [binding, { id }];
 	}
 	return [binding, { id, remoteProxyConnectionString }];
 }
 function r2BucketEntry(
-	{ binding, bucket_name, experimental_remote }: CfR2Bucket,
+	{ binding, bucket_name, remote }: CfR2Bucket,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
 	string,
 	{ id: string; remoteProxyConnectionString?: RemoteProxyConnectionString },
 ] {
 	const id = getRemoteId(bucket_name) ?? binding;
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [binding, { id }];
 	}
 	return [binding, { id, remoteProxyConnectionString }];
 }
 function d1DatabaseEntry(
-	{
-		binding,
-		database_id,
-		preview_database_id,
-		experimental_remote,
-	}: CfD1Database,
+	{ binding, database_id, preview_database_id, remote }: CfD1Database,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
 	string,
 	{ id: string; remoteProxyConnectionString?: RemoteProxyConnectionString },
 ] {
 	const id = getRemoteId(preview_database_id ?? database_id) ?? binding;
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [binding, { id }];
 	}
 	return [binding, { id, remoteProxyConnectionString }];
@@ -271,7 +250,7 @@ function queueProducerEntry(
 		binding,
 		queue_name: queueName,
 		delivery_delay: deliveryDelay,
-		experimental_remote,
+		remote,
 	}: CfQueue,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
@@ -282,7 +261,7 @@ function queueProducerEntry(
 		remoteProxyConnectionString?: RemoteProxyConnectionString;
 	},
 ] {
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [binding, { queueName, deliveryDelay }];
 	}
 
@@ -298,7 +277,7 @@ function pipelineEntry(
 		remoteProxyConnectionString?: RemoteProxyConnectionString;
 	},
 ] {
-	if (!remoteProxyConnectionString || !pipeline.experimental_remote) {
+	if (!remoteProxyConnectionString || !pipeline.remote) {
 		return [pipeline.binding, { pipeline: pipeline.pipeline }];
 	}
 	return [
@@ -315,7 +294,7 @@ function workflowEntry(
 		name,
 		class_name: className,
 		script_name: scriptName,
-		experimental_remote,
+		remote,
 	}: CfWorkflow,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
@@ -327,7 +306,7 @@ function workflowEntry(
 		remoteProxyConnectionString?: RemoteProxyConnectionString;
 	},
 ] {
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [
 			binding,
 			{
@@ -351,11 +330,11 @@ function workflowEntry(
 function dispatchNamespaceEntry({
 	binding,
 	namespace,
-	experimental_remote,
+	remote,
 }: CfDispatchNamespace): [string, { namespace: string }];
 function dispatchNamespaceEntry(
-	{ binding, namespace, experimental_remote }: CfDispatchNamespace,
-	remoteProxyConnectionString: RemoteProxyConnectionString
+	{ binding, namespace, remote }: CfDispatchNamespace,
+	remoteProxyConnectionString: RemoteProxyConnectionString | undefined
 ): [
 	string,
 	{
@@ -364,7 +343,7 @@ function dispatchNamespaceEntry(
 	},
 ];
 function dispatchNamespaceEntry(
-	{ binding, namespace, experimental_remote }: CfDispatchNamespace,
+	{ binding, namespace, remote }: CfDispatchNamespace,
 	remoteProxyConnectionString?: RemoteProxyConnectionString
 ): [
 	string,
@@ -373,7 +352,7 @@ function dispatchNamespaceEntry(
 		remoteProxyConnectionString?: RemoteProxyConnectionString;
 	},
 ] {
-	if (!remoteProxyConnectionString || !experimental_remote) {
+	if (!remoteProxyConnectionString || !remote) {
 		return [binding, { namespace }];
 	}
 	return [binding, { namespace, remoteProxyConnectionString }];
@@ -420,10 +399,14 @@ type WorkerOptionsBindings = Pick<
 	| "tails"
 	| "browserRendering"
 	| "vectorize"
+	| "vpcServices"
 	| "dispatchNamespaces"
 	| "mtlsCertificates"
 	| "helloWorld"
 	| "workerLoaders"
+	| "unsafeBindings"
+	| "additionalUnboundDurableObjects"
+	| "media"
 >;
 
 type MiniflareBindingsConfig = Pick<
@@ -434,7 +417,6 @@ type MiniflareBindingsConfig = Pick<
 	| "name"
 	| "services"
 	| "serviceBindings"
-	| "imagesLocalMode"
 	| "tails"
 	| "complianceRegion"
 	| "containerDOClassNames"
@@ -447,8 +429,7 @@ type MiniflareBindingsConfig = Pick<
 //  each plugin options schema and use those
 export function buildMiniflareBindingOptions(
 	config: MiniflareBindingsConfig,
-	remoteProxyConnectionString: RemoteProxyConnectionString | undefined,
-	remoteBindingsEnabled: boolean
+	remoteProxyConnectionString: RemoteProxyConnectionString | undefined
 ): {
 	bindingOptions: WorkerOptionsBindings;
 	externalWorkers: WorkerOptions[];
@@ -481,7 +462,7 @@ export function buildMiniflareBindingOptions(
 	};
 
 	for (const service of config.services ?? []) {
-		if (remoteProxyConnectionString && service.experimental_remote) {
+		if (remoteProxyConnectionString && service.remote) {
 			serviceBindings[service.binding] = {
 				name: service.service,
 				props: service.props,
@@ -510,103 +491,79 @@ export function buildMiniflareBindingOptions(
 	const externalWorkers: WorkerOptions[] = [];
 
 	const wrappedBindings: WorkerOptions["wrappedBindings"] = {};
-	if (bindings.ai?.binding && !remoteBindingsEnabled) {
-		externalWorkers.push({
-			name: `${EXTERNAL_AI_WORKER_NAME}:${config.name}`,
-			modules: [
-				{
-					type: "ESModule",
-					path: "index.mjs",
-					contents: EXTERNAL_AI_WORKER_SCRIPT,
+
+	if (bindings.ai) {
+		warnOrError("ai", bindings.ai.remote, "always-remote");
+	}
+
+	if (bindings.media) {
+		warnOrError("media", bindings.media.remote, "always-remote");
+	}
+
+	const unsafeBindings: WorkerOptionsBindings["unsafeBindings"] = [];
+	/**
+	 * If unsafe service bindings are specified and "mocked" in local development
+	 * via an external plugin, merge them into regular service bindings
+	 */
+	if (bindings.unsafe?.bindings && bindings.unsafe.bindings.length > 0) {
+		const unsafeBindingsWithLocalDev = bindings.unsafe.bindings.filter((b) =>
+			isUnsafeServiceBindingWithDevCfg(b)
+		);
+		for (const unsafeBinding of unsafeBindingsWithLocalDev) {
+			const {
+				name,
+				type,
+				dev: {
+					plugin,
+					options: /* additional options just for dev */ devOptions,
 				},
-			],
-			serviceBindings: {
-				FETCHER: getAIFetcher({
-					compliance_region: config.complianceRegion,
-				}),
-			},
-		});
+				// additional options that are included in the production binding
+				...options
+			} = unsafeBinding;
 
-		wrappedBindings[bindings.ai.binding] = {
-			scriptName: `${EXTERNAL_AI_WORKER_NAME}:${config.name}`,
-		};
-	}
-
-	if (bindings.ai && remoteBindingsEnabled) {
-		warnOrError("ai", bindings.ai.experimental_remote, "always-remote");
-	}
-
-	if (bindings.browser && remoteBindingsEnabled) {
-		warnOrError("browser", bindings.browser.experimental_remote, "remote");
-	}
-
-	if (bindings.mtls_certificates && remoteBindingsEnabled) {
-		for (const mtls of bindings.mtls_certificates) {
-			warnOrError(
-				"mtls_certificates",
-				mtls.experimental_remote,
-				"always-remote"
+			logger.debug(
+				`Binding ${name} is a local binding to plugin ${plugin.name} provided by package ${plugin.package}`
 			);
+			unsafeBindings.push({
+				name,
+				type,
+				plugin,
+				options: {
+					...options,
+					...devOptions,
+				},
+			});
 		}
 	}
 
-	// Uses the implementation in miniflare instead if the users enable local mode
-	if (
-		bindings.images?.binding &&
-		!config.imagesLocalMode &&
-		!remoteBindingsEnabled
-	) {
-		externalWorkers.push({
-			name: `${EXTERNAL_IMAGES_WORKER_NAME}:${config.name}`,
-			modules: [
-				{
-					type: "ESModule",
-					path: "index.mjs",
-					contents: EXTERNAL_IMAGES_WORKER_SCRIPT,
-				},
-			],
-			serviceBindings: {
-				FETCHER: getImagesRemoteFetcher({
-					compliance_region: config.complianceRegion,
-				}),
-			},
-		});
+	/**
+	 * The `durableObjects` variable contains all DO bindings. However, this
+	 * may not represent all DOs defined in the app, because DOs can be defined
+	 * without being bound (accessible via ctx.exports).
+	 * To get a list of all configured DOS, we need all DOs provisioned via migrations,
+	 * which we already have in the form of `classNameToUseSQLite`
+	 * As such, this code extends the list of bound DOs with configured DOs that
+	 * aren't already referenced. The outcome is that `additionalUnboundDurableObjects` will
+	 * contain DOs configured via migrations that are not bound.
+	 */
+	const additionalUnboundDurableObjects: WorkerOptionsBindings["additionalUnboundDurableObjects"] =
+		[];
 
-		wrappedBindings[bindings.images?.binding] = {
-			scriptName: `${EXTERNAL_IMAGES_WORKER_NAME}:${config.name}`,
-		};
-	}
-
-	if (bindings.vectorize && !remoteBindingsEnabled) {
-		for (const vectorizeBinding of bindings.vectorize) {
-			const bindingName = vectorizeBinding.binding;
-			const indexName = vectorizeBinding.index_name;
-			const indexVersion = "v2";
-
-			externalWorkers.push({
-				name: `${EXTERNAL_VECTORIZE_WORKER_NAME}-${config.name}-${bindingName}`,
-				modules: [
-					{
-						type: "ESModule",
-						path: "index.mjs",
-						contents: EXTERNAL_VECTORIZE_WORKER_SCRIPT,
-					},
-				],
-				serviceBindings: {
-					FETCHER: MakeVectorizeFetcher(
-						{ compliance_region: config.complianceRegion },
-						indexName
-					),
-				},
-				bindings: {
-					INDEX_ID: indexName,
-					INDEX_VERSION: indexVersion,
-				},
+	for (const [className, useSQLite] of classNameToUseSQLite) {
+		if (!durableObjects.find((d) => d.class_name === className)) {
+			additionalUnboundDurableObjects.push({
+				className,
+				scriptName: undefined,
+				useSQLite,
+				container:
+					config.containerDOClassNames?.size && config.enableContainers
+						? getImageNameFromDOClassName({
+								doClassName: className,
+								containerDOClassNames: config.containerDOClassNames,
+								containerBuildId: config.containerBuildId,
+							})
+						: undefined,
 			});
-
-			wrappedBindings[bindingName] = {
-				scriptName: `${EXTERNAL_VECTORIZE_WORKER_NAME}-${config.name}-${bindingName}`,
-			};
 		}
 	}
 
@@ -621,14 +578,14 @@ export function buildMiniflareBindingOptions(
 		textBlobBindings,
 		dataBlobBindings,
 		wasmBindings,
+		unsafeBindings,
 
-		ai:
-			bindings.ai && remoteProxyConnectionString
-				? {
-						binding: bindings.ai.binding,
-						remoteProxyConnectionString,
-					}
-				: undefined,
+		ai: bindings.ai
+			? {
+					binding: bindings.ai.binding,
+					remoteProxyConnectionString,
+				}
+			: undefined,
 
 		kvNamespaces: Object.fromEntries(
 			bindings.kv_namespaces?.map((kv) =>
@@ -686,82 +643,84 @@ export function buildMiniflareBindingOptions(
 			]) ?? []
 		),
 		workerLoaders: Object.fromEntries(
-			bindings.unsafe?.bindings
-				?.filter((b) => b.type == "worker-loader")
-				.map((binding) => [binding.name, {}]) ?? []
+			bindings.worker_loaders?.map(({ binding }) => [binding, {}]) ?? []
 		),
 		email: {
 			send_email: bindings.send_email?.map((b) => ({
 				...b,
 				remoteProxyConnectionString:
-					b.experimental_remote && remoteProxyConnectionString
+					b.remote && remoteProxyConnectionString
 						? remoteProxyConnectionString
 						: undefined,
 			})),
 		},
-		images:
-			bindings.images && (config.imagesLocalMode || remoteBindingsEnabled)
-				? {
-						binding: bindings.images.binding,
-						remoteProxyConnectionString:
-							bindings.images.experimental_remote && remoteProxyConnectionString
-								? remoteProxyConnectionString
-								: undefined,
-					}
-				: undefined,
+		images: bindings.images
+			? {
+					binding: bindings.images.binding,
+					remoteProxyConnectionString:
+						bindings.images.remote && remoteProxyConnectionString
+							? remoteProxyConnectionString
+							: undefined,
+				}
+			: undefined,
+		media: bindings.media
+			? {
+					binding: bindings.media.binding,
+					remoteProxyConnectionString,
+				}
+			: undefined,
 		browserRendering: bindings.browser?.binding
 			? {
 					binding: bindings.browser.binding,
 					remoteProxyConnectionString:
-						remoteBindingsEnabled &&
-						remoteProxyConnectionString &&
-						bindings.browser?.experimental_remote
+						remoteProxyConnectionString && bindings.browser?.remote
 							? remoteProxyConnectionString
 							: undefined,
 				}
 			: undefined,
 
-		vectorize:
-			remoteBindingsEnabled && remoteProxyConnectionString
-				? Object.fromEntries(
-						bindings.vectorize
-							?.filter((v) => {
-								warnOrError("vectorize", v.experimental_remote, "remote");
-								return v.experimental_remote;
-							})
-							.map((vectorize) => {
-								return [
-									vectorize.binding,
-									{
-										index_name: vectorize.index_name,
-										remoteProxyConnectionString,
-									},
-								];
-							}) ?? []
-					)
-				: undefined,
+		vectorize: Object.fromEntries(
+			bindings.vectorize?.map((vectorize) => {
+				warnOrError("vectorize", vectorize.remote, "remote");
+				return [
+					vectorize.binding,
+					{
+						index_name: vectorize.index_name,
+						remoteProxyConnectionString:
+							vectorize.remote && remoteProxyConnectionString
+								? remoteProxyConnectionString
+								: undefined,
+					},
+				];
+			}) ?? []
+		),
+		vpcServices: Object.fromEntries(
+			bindings.vpc_services?.map((vpc) => {
+				warnOrError("vpc_services", vpc.remote, "always-remote");
+				return [
+					vpc.binding,
+					{
+						service_id: vpc.service_id,
+						remoteProxyConnectionString:
+							vpc.remote && remoteProxyConnectionString
+								? remoteProxyConnectionString
+								: undefined,
+					},
+				];
+			}) ?? []
+		),
 
-		dispatchNamespaces:
-			remoteBindingsEnabled && remoteProxyConnectionString
-				? Object.fromEntries(
-						bindings.dispatch_namespaces
-							?.filter((d) => {
-								warnOrError(
-									"dispatch_namespaces",
-									d.experimental_remote,
-									"remote"
-								);
-								return d.experimental_remote;
-							})
-							.map((dispatchNamespace) =>
-								dispatchNamespaceEntry(
-									dispatchNamespace,
-									remoteProxyConnectionString
-								)
-							) ?? []
-					)
-				: undefined,
-
+		dispatchNamespaces: Object.fromEntries(
+			bindings.dispatch_namespaces?.map((dispatchNamespace) => {
+				warnOrError("dispatch_namespaces", dispatchNamespace.remote, "remote");
+				return dispatchNamespaceEntry(
+					dispatchNamespace,
+					dispatchNamespace.remote && remoteProxyConnectionString
+						? remoteProxyConnectionString
+						: undefined
+				);
+			}) ?? []
+		),
 		durableObjects: Object.fromEntries(
 			durableObjects.map(
 				({ name, class_name: className, script_name: scriptName }) => {
@@ -784,35 +743,33 @@ export function buildMiniflareBindingOptions(
 				}
 			)
 		),
+		additionalUnboundDurableObjects,
 
-		ratelimits: Object.fromEntries(
-			bindings.unsafe?.bindings
+		ratelimits: Object.fromEntries([
+			...(bindings.unsafe?.bindings
 				?.filter((b) => b.type == "ratelimit")
-				.map(ratelimitEntry) ?? []
+				.map(ratelimitEntry) ?? []),
+			...(bindings.ratelimits?.map((r) => [
+				r.name,
+				{ namespace_id: r.namespace_id, simple: r.simple },
+			]) ?? []),
+		]),
+
+		mtlsCertificates: Object.fromEntries(
+			bindings.mtls_certificates?.map((mtlsCertificate) => {
+				warnOrError("mtls_certificates", mtlsCertificate.remote, "remote");
+				return [
+					mtlsCertificate.binding,
+					{
+						remoteProxyConnectionString:
+							mtlsCertificate.remote && remoteProxyConnectionString
+								? remoteProxyConnectionString
+								: undefined,
+						certificate_id: mtlsCertificate.certificate_id,
+					},
+				];
+			}) ?? []
 		),
-
-		mtlsCertificates:
-			remoteBindingsEnabled && remoteProxyConnectionString
-				? Object.fromEntries(
-						bindings.mtls_certificates
-							?.filter((d) => {
-								warnOrError(
-									"mtls_certificates",
-									d.experimental_remote,
-									"remote"
-								);
-								return d.experimental_remote;
-							})
-							.map((mtlsCertificate) => [
-								mtlsCertificate.binding,
-								{
-									remoteProxyConnectionString,
-									certificate_id: mtlsCertificate.certificate_id,
-								},
-							]) ?? []
-					)
-				: undefined,
-
 		serviceBindings,
 		wrappedBindings: wrappedBindings,
 		tails,
@@ -861,8 +818,6 @@ export function buildSitesOptions({
 }
 
 let didWarnMiniflareCronSupport = false;
-let didWarnMiniflareVectorizeSupport = false;
-let didWarnAiAccountUsage = false;
 
 export type Options = Extract<MiniflareOptions, { workers: WorkerOptions[] }>;
 
@@ -871,7 +826,6 @@ export async function buildMiniflareOptions(
 	config: Omit<ConfigBundle, "rules">,
 	proxyToUserWorkerAuthenticationSecret: UUID,
 	remoteProxyConnectionString: RemoteProxyConnectionString | undefined,
-	remoteBindingsEnabled: boolean,
 	onDevRegistryUpdate?: (registry: WorkerRegistry) => void
 ): Promise<Options> {
 	if (config.crons?.length && !config.testScheduled) {
@@ -883,33 +837,6 @@ export async function buildMiniflareOptions(
 		}
 	}
 
-	if (!remoteBindingsEnabled) {
-		if (config.bindings.ai) {
-			if (!didWarnAiAccountUsage) {
-				didWarnAiAccountUsage = true;
-				logger.warn(
-					"Using Workers AI always accesses your Cloudflare account in order to run AI models, and so will incur usage charges even in local development."
-				);
-			}
-		}
-
-		if (!config.bindVectorizeToProd && config.bindings.vectorize?.length) {
-			logger.warn(
-				"Vectorize local bindings are not supported yet. You may use the `--experimental-vectorize-bind-to-prod` flag to bind to your production index in local dev mode."
-			);
-			config.bindings.vectorize = [];
-		}
-
-		if (config.bindings.vectorize?.length) {
-			if (!didWarnMiniflareVectorizeSupport) {
-				didWarnMiniflareVectorizeSupport = true;
-				logger.warn(
-					"You are using Vectorize as a remote binding (through `--experimental-vectorize-bind-to-prod`). It may incur usage charges and modify your databases even in local development. "
-				);
-			}
-		}
-	}
-
 	const upstream =
 		typeof config.localUpstream === "string"
 			? `${config.upstreamProtocol}://${config.localUpstream}`
@@ -918,8 +845,7 @@ export async function buildMiniflareOptions(
 	const { sourceOptions, entrypointNames } = await buildSourceOptions(config);
 	const { bindingOptions, externalWorkers } = buildMiniflareBindingOptions(
 		config,
-		remoteProxyConnectionString,
-		remoteBindingsEnabled
+		remoteProxyConnectionString
 	);
 	const sitesOptions = buildSitesOptions(config);
 	const defaultPersistRoot = getDefaultPersistRoot(config.localPersistencePath);
@@ -945,8 +871,7 @@ export async function buildMiniflareOptions(
 		logRequests: false,
 		log,
 		verbose: logger.loggerLevel === "debug",
-		handleRuntimeStdio: handleRuntimeStdioWithStructuredLogs,
-		structuredWorkerdLogs: true,
+		handleStructuredLogs,
 		defaultPersistRoot,
 		workers: [
 			{
@@ -995,4 +920,60 @@ export function getImageNameFromDOClassName(options: {
 			),
 		};
 	}
+}
+
+/**
+ * hasUnsafeBindings is a typeguard that checks whether the user has specified unsafe
+ * bindings in their Worker options
+ */
+export function hasUnsafeBindings(
+	bindings: CfWorkerInit["bindings"]
+): bindings is CfWorkerInit["bindings"] & {
+	unsafe: { bindings: CfUnsafeBinding[] };
+} {
+	const { unsafe } = bindings;
+	return !!unsafe && !!unsafe.bindings && unsafe.bindings.length > 0;
+}
+
+/**
+ * isUnsafeServiceBindingWithDevCfg is a typeguard that checks whether the user has specified unsafe
+ * service bindings with a local development configuration in their Worker options
+ */
+export function isUnsafeServiceBindingWithDevCfg(
+	b: CfUnsafeBinding
+): b is Required<CfUnsafeBinding> {
+	return b.dev !== undefined;
+}
+
+/**
+ * handler for workerd's structured logs to pass to miniflare
+ *
+ * @param structuredLog log to print
+ */
+export function handleStructuredLogs({ level, message }: WorkerdStructuredLog) {
+	if (level === "warn") {
+		return logger.warn(message);
+	}
+
+	if (level === "info") {
+		return logger.info(message);
+	}
+
+	if (level === "debug") {
+		// note that debug logs are logged at the info level, this is like so because before structured logs
+		// were introduced developers were used to call `console.debug` and get their logs in the terminal
+		// during local development and we don't want to break such workflow in a non-major release
+		// (For more context see: https://github.com/cloudflare/workers-sdk/issues/10690)
+		//
+		// TODO: for the next major release we do want the debug logs to be logged at the debug level instead,
+		//       we should also introduce some mechanism to allows users to get their worker debug logs without
+		//       also getting all the wrangler debug logs
+		return logger.info(message);
+	}
+
+	if (level === "error") {
+		return logger.error(getSourceMappedString(message));
+	}
+
+	return logger.log(getSourceMappedString(message));
 }

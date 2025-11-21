@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { parseStaticRouting } from "@cloudflare/workers-shared/utils/configuration/parseStaticRouting";
 import * as vite from "vite";
 import { getWorkerConfigs } from "./deploy-config";
+import { hasNodeJsCompat, NodeJsCompat } from "./plugins/nodejs-compat";
 import {
 	getValidatedWranglerConfigPath,
 	getWorkerConfig,
@@ -34,8 +35,6 @@ interface AuxiliaryWorkerConfig extends BaseWorkerConfig {
 interface Experimental {
 	/** Experimental support for handling the _headers and _redirects files during Vite dev mode. */
 	headersAndRedirectsDevModeSupport?: boolean;
-	/** Experimental support for remote bindings (where bindings configured with `remote: true` access remote resources). */
-	remoteBindings?: boolean;
 }
 
 export interface PluginConfig extends EntryWorkerConfig {
@@ -77,6 +76,7 @@ export interface WorkersResolvedConfig extends BaseResolvedConfig {
 	cloudflareEnv: string | undefined;
 	workers: Record<string, WorkerConfig>;
 	entryWorkerEnvironmentName: string;
+	nodeJsCompatMap: Map<string, NodeJsCompat>;
 	staticRouting: StaticRouting | undefined;
 	rawConfigs: {
 		entryWorker: WorkerWithServerLogicResolvedConfig;
@@ -110,6 +110,15 @@ export function resolvePluginConfig(
 		experimental: pluginConfig.experimental ?? {},
 	};
 	const root = userConfig.root ? path.resolve(userConfig.root) : process.cwd();
+	const prefixedEnv = vite.loadEnv(viteEnv.mode, root, [
+		"CLOUDFLARE_",
+		// TODO: Remove deprecated WRANGLER prefix support in next major version
+		"WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_",
+	]);
+
+	// Merge the loaded env variables into process.env so that they are available to
+	// wrangler when it loads the worker configuration files.
+	Object.assign(process.env, prefixedEnv);
 
 	if (viteEnv.isPreview) {
 		return {
@@ -120,12 +129,7 @@ export function resolvePluginConfig(
 	}
 
 	const configPaths = new Set<string>();
-	const { CLOUDFLARE_ENV: cloudflareEnv } = vite.loadEnv(
-		viteEnv.mode,
-		root,
-		/* prefixes */ ""
-	);
-
+	const cloudflareEnv = prefixedEnv.CLOUDFLARE_ENV;
 	const entryWorkerConfigPath = getValidatedWranglerConfigPath(
 		root,
 		pluginConfig.configPath
@@ -209,6 +213,15 @@ export function resolvePluginConfig(
 		workers[workerEnvironmentName] = workerConfig;
 	}
 
+	const nodeJsCompatMap = new Map(
+		Object.entries(workers)
+			.filter(([_, workerConfig]) => hasNodeJsCompat(workerConfig))
+			.map(([environmentName, workerConfig]) => [
+				environmentName,
+				new NodeJsCompat(workerConfig),
+			])
+	);
+
 	return {
 		...shared,
 		type: "workers",
@@ -216,6 +229,7 @@ export function resolvePluginConfig(
 		configPaths,
 		workers,
 		entryWorkerEnvironmentName,
+		nodeJsCompatMap,
 		staticRouting,
 		rawConfigs: {
 			entryWorker: entryWorkerResolvedConfig,

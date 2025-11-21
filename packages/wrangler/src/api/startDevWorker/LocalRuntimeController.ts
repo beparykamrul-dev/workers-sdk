@@ -139,8 +139,6 @@ export async function convertToConfigBundle(
 		upstreamProtocol: event.config.dev?.origin?.secure ? "https" : "http",
 		services: bindings.services,
 		serviceBindings: fetchers,
-		bindVectorizeToProd: event.config.dev?.bindVectorizeToProd ?? false,
-		imagesLocalMode: event.config.dev?.imagesLocalMode ?? false,
 		testScheduled: !!event.config.dev.testScheduled,
 		tails: event.config.tailConsumers,
 		containerDOClassNames: new Set(
@@ -194,19 +192,16 @@ export class LocalRuntimeController extends RuntimeController {
 	};
 
 	onBundleStart(_: BundleStartEvent) {
-		process.on("exit", () => {
-			this.cleanupContainers();
-		});
+		// Remove any existing listener, then add a new one.
+		process.off("exit", this.cleanupContainers);
+		process.on("exit", this.cleanupContainers);
 	}
 
 	async #onBundleComplete(data: BundleCompleteEvent, id: number) {
 		try {
 			const configBundle = await convertToConfigBundle(data);
 
-			const experimentalRemoteBindings =
-				data.config.dev.experimentalRemoteBindings ?? false;
-
-			if (experimentalRemoteBindings && !data.config.dev?.remote) {
+			if (data.config.dev?.remote !== false) {
 				// note: remote bindings use (transitively) LocalRuntimeController, so we need to import
 				// from the module lazily in order to avoid circular dependency issues
 				const { maybeStartOrUpdateRemoteProxySession, pickRemoteBindings } =
@@ -292,7 +287,6 @@ export class LocalRuntimeController extends RuntimeController {
 				configBundle,
 				this.#proxyToUserWorkerAuthenticationSecret,
 				this.#remoteProxySessionData?.session?.remoteProxyConnectionString,
-				!!experimentalRemoteBindings,
 				(registry) => {
 					logger.log(chalk.dim("⎔ Connection status updated"));
 					this.emitDevRegistryUpdateEvent({
@@ -415,6 +409,8 @@ export class LocalRuntimeController extends RuntimeController {
 
 	#teardown = async (): Promise<void> => {
 		logger.debug("LocalRuntimeController teardown beginning...");
+		process.off("exit", this.cleanupContainers);
+		this.cleanupContainers();
 
 		if (this.#mf) {
 			logger.log(chalk.dim("⎔ Shutting down local server..."));
@@ -432,7 +428,8 @@ export class LocalRuntimeController extends RuntimeController {
 
 		logger.debug("LocalRuntimeController teardown complete");
 	};
-	async teardown() {
+	override async teardown() {
+		await super.teardown();
 		return this.#mutex.runWith(this.#teardown);
 	}
 

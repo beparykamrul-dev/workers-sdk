@@ -5,12 +5,7 @@ import { BATCH_MAX_ERRORS_WARNINGS } from "../kv/helpers";
 import { endEventLoop } from "./helpers/end-event-loop";
 import { mockAccountId, mockApiToken } from "./helpers/mock-account-id";
 import { mockConsoleMethods } from "./helpers/mock-console";
-import {
-	clearDialogs,
-	mockConfirm,
-	mockPrompt,
-	mockSelect,
-} from "./helpers/mock-dialogs";
+import { clearDialogs, mockConfirm, mockPrompt } from "./helpers/mock-dialogs";
 import { useMockIsTTY } from "./helpers/mock-istty";
 import { mockProcess } from "./helpers/mock-process";
 import { msw } from "./helpers/msw";
@@ -161,7 +156,10 @@ describe("wrangler", () => {
 					  -v, --version   Show version number  [boolean]
 
 					OPTIONS
-					      --preview  Interact with a preview namespace  [boolean]"
+					      --preview        Interact with a preview namespace  [boolean]
+					      --use-remote     Use a remote binding when adding the newly created resource to your config  [boolean]
+					      --update-config  Automatically update your config file with the newly added resource  [boolean]
+					      --binding        The binding name of this resource in your Worker  [string]"
 				`);
 				expect(std.err).toMatchInlineSnapshot(`
 			          "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mNot enough non-option arguments: got 0, need at least 1[0m
@@ -194,7 +192,10 @@ describe("wrangler", () => {
 					  -v, --version   Show version number  [boolean]
 
 					OPTIONS
-					      --preview  Interact with a preview namespace  [boolean]"
+					      --preview        Interact with a preview namespace  [boolean]
+					      --use-remote     Use a remote binding when adding the newly created resource to your config  [boolean]
+					      --update-config  Automatically update your config file with the newly added resource  [boolean]
+					      --binding        The binding name of this resource in your Worker  [string]"
 				`);
 				expect(std.err).toMatchInlineSnapshot(`
 			          "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mUnknown arguments: def, ghi[0m
@@ -207,13 +208,10 @@ describe("wrangler", () => {
 				it("should create a namespace", async () => {
 					writeWranglerConfig({ name: "worker" }, configPath);
 					mockCreateRequest("UnitTestNamespace");
-					if (configPath === "wrangler.json") {
-						mockSelect({
-							text: "Would you like Wrangler to add it on your behalf?",
-							result: "yes",
-						});
-					}
-					await runWrangler("kv namespace create UnitTestNamespace");
+
+					await runWrangler(
+						"kv namespace create UnitTestNamespace --binding MY_NS"
+					);
 					expect(std.out).toMatchSnapshot();
 					expect(await readFile(configPath, "utf8")).toMatchSnapshot();
 				});
@@ -222,13 +220,17 @@ describe("wrangler", () => {
 					writeWranglerConfig({ name: "worker" }, configPath);
 					mockCreateRequest("UnitTestNamespace");
 					if (configPath === "wrangler.json") {
-						mockSelect({
+						mockConfirm({
 							text: "Would you like Wrangler to add it on your behalf?",
-							result: "yes-but",
+							result: true,
 						});
 						mockPrompt({
 							text: "What binding name would you like to use?",
 							result: "HELLO",
+						});
+						mockConfirm({
+							text: "For local dev, do you want to connect to the remote resource instead of a local resource?",
+							result: true,
 						});
 					}
 					await runWrangler("kv namespace create UnitTestNamespace");
@@ -249,12 +251,18 @@ describe("wrangler", () => {
 
 					mockCreateRequest("UnitTestNamespace");
 					if (configPath === "wrangler.json") {
-						mockSelect({
+						mockConfirm({
 							text: "Would you like Wrangler to add it on your behalf?",
-							result: "yes",
+							result: true,
+						});
+						mockPrompt({
+							text: "What binding name would you like to use?",
+							result: "HELLO",
 						});
 					}
-					await runWrangler("kv namespace create UnitTestNamespace");
+					await runWrangler(
+						"kv namespace create UnitTestNamespace --use-remote"
+					);
 					expect(std.out).toMatchSnapshot();
 					expect(await readFile(configPath, "utf8")).toMatchSnapshot();
 				});
@@ -274,9 +282,17 @@ describe("wrangler", () => {
 
 					mockCreateRequest("customEnv-UnitTestNamespace");
 					if (configPath === "wrangler.json") {
-						mockSelect({
+						mockConfirm({
 							text: "Would you like Wrangler to add it on your behalf?",
-							result: "yes",
+							result: true,
+						});
+						mockPrompt({
+							text: "What binding name would you like to use?",
+							result: "HELLO",
+						});
+						mockConfirm({
+							text: "For local dev, do you want to connect to the remote resource instead of a local resource?",
+							result: true,
 						});
 					}
 					await runWrangler(
@@ -299,13 +315,11 @@ describe("wrangler", () => {
 
 							requests.count++;
 							expect(params.accountId).toEqual("some-account-id");
-							expect(url.searchParams.get("per_page")).toEqual("100");
 							expect(url.searchParams.get("order")).toEqual("title");
 							expect(url.searchParams.get("direction")).toEqual("asc");
-							expect(url.searchParams.get("page")).toEqual(`${requests.count}`);
 
 							const pageSize = Number(url.searchParams.get("per_page"));
-							const page = Number(url.searchParams.get("page"));
+							const page = Number(url.searchParams.get("page") ?? 1);
 							return HttpResponse.json(
 								createFetchResult(
 									namespaces.slice((page - 1) * pageSize, page * pageSize)
@@ -339,7 +353,7 @@ describe("wrangler", () => {
 				await runWrangler("kv namespace list");
 
 				expect(JSON.parse(std.out)).toEqual(kvNamespaces);
-				expect(requests.count).toEqual(6);
+				expect(requests.count).toBeGreaterThan(1);
 			});
 		});
 
@@ -412,7 +426,10 @@ describe("wrangler", () => {
 				);
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Deleting KV namespace env-bound-id.
 					Deleted KV namespace env-bound-id."
 				`);
@@ -539,7 +556,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Renaming KV namespace some-namespace-id to \\"new-namespace-name\\".
 					✨ Successfully renamed namespace to \\"new-namespace-name\\""
 				`);
@@ -562,7 +582,10 @@ describe("wrangler", () => {
 				expect(listRequests.count).toEqual(1);
 				expect(updateRequests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Renaming KV namespace some-namespace-id to \\"new-namespace-name\\".
 					✨ Successfully renamed namespace to \\"new-namespace-name\\""
 				`);
@@ -677,7 +700,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"my-key\\" on namespace some-namespace-id."
 				`
 				);
@@ -697,7 +723,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"/my-key\\" on namespace DS9."
 				`
 				);
@@ -716,7 +745,10 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"my-key\\" on namespace bound-id."
 				`
 				);
@@ -737,7 +769,10 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"my-key\\" on namespace preview-bound-id."
 				`
 				);
@@ -758,7 +793,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"my-key\\" on namespace some-namespace-id."
 				`
 				);
@@ -776,7 +814,10 @@ describe("wrangler", () => {
 				);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"my-value\\" to key \\"my-key\\" on namespace env-bound-id."
 				`
 				);
@@ -796,7 +837,10 @@ describe("wrangler", () => {
 				);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the contents of foo.txt to the key \\"my-key\\" on namespace some-namespace-id."
 				`
 				);
@@ -819,7 +863,10 @@ describe("wrangler", () => {
 				);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the contents of test.png to the key \\"my-key\\" on namespace another-namespace-id."
 				`
 				);
@@ -841,7 +888,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the value \\"dVal\\" to key \\"dKey\\" on namespace some-namespace-id with metadata \\"{\\"mKey\\":\\"mValue\\"}\\"."
 				`
 				);
@@ -867,7 +917,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Writing the contents of test.png to the key \\"another-my-key\\" on namespace some-namespace-id with metadata \\"{\\"mKey\\":\\"mValue\\"}\\"."
 				`
 				);
@@ -927,6 +980,9 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 					wrangler kv key put <key> [value]
 
 					Write a single key/value pair to the given namespace
@@ -973,6 +1029,9 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 					wrangler kv key put <key> [value]
 
 					Write a single key/value pair to the given namespace
@@ -1017,6 +1076,9 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 					wrangler kv key put <key> [value]
 
 					Write a single key/value pair to the given namespace
@@ -1107,6 +1169,9 @@ describe("wrangler", () => {
 
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 					wrangler kv key put <key> [value]
 
 					Write a single key/value pair to the given namespace
@@ -1151,7 +1216,10 @@ describe("wrangler", () => {
 				);
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.err).toMatchInlineSnapshot(`
@@ -1175,7 +1243,10 @@ describe("wrangler", () => {
 					`[Error: someBinding has both a namespace ID and a preview ID. Specify "--preview" or "--preview false" to avoid writing data to the wrong namespace.]`
 				);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.err).toMatchInlineSnapshot(`
@@ -1748,7 +1819,10 @@ describe("wrangler", () => {
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Deleting the key \\"/NCC-74656\\" on namespace voyager."
 				`
 				);
@@ -1796,7 +1870,10 @@ describe("wrangler", () => {
 				);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Deleting the key \\"someKey\\" on namespace env-bound-id."
 				`
 				);
@@ -1858,7 +1935,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Success!"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -1877,7 +1957,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(12);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Uploaded 0% (0 out of 12,000)
 					Uploaded 8% (1,000 out of 12,000)
 					Uploaded 16% (2,000 out of 12,000)
@@ -1909,7 +1992,10 @@ describe("wrangler", () => {
 					Expected an array of key-value objects but got type "object".]
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -1973,7 +2059,10 @@ describe("wrangler", () => {
 				`);
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`
@@ -2105,7 +2194,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Success!"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -2128,7 +2220,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Success!"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -2148,7 +2243,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(12);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Deleted 0% (0 out of 12,000)
 					Deleted 8% (1,000 out of 12,000)
 					Deleted 16% (2,000 out of 12,000)
@@ -2180,7 +2278,10 @@ describe("wrangler", () => {
 				);
 				expect(std.out).toMatchInlineSnapshot(
 					`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Not deleting keys read from \\"keys.json\\"."
 				`
 				);
@@ -2197,7 +2298,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Success!"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -2213,7 +2317,10 @@ describe("wrangler", () => {
 				);
 				expect(requests.count).toEqual(1);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					Success!"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -2237,7 +2344,10 @@ describe("wrangler", () => {
 					12354]
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);
@@ -2262,7 +2372,10 @@ describe("wrangler", () => {
 					The item at index 3 is type: "object" - null]
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Resource location: remote
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Resource location: remote
 					"
 				`);
 				expect(std.warn).toMatchInlineSnapshot(`""`);

@@ -1,9 +1,11 @@
 import { buildImage } from "./build";
+import { UserError } from "./error";
 import {
 	getCloudflareContainerRegistry,
 	isCloudflareRegistryLink,
 } from "./knobs";
 import { dockerLoginManagedRegistry } from "./login";
+import { getCloudflareRegistryWithAccountNamespace } from "./registry";
 import {
 	checkExposedPorts,
 	cleanupDuplicateImageTags,
@@ -72,7 +74,7 @@ export async function prepareContainerImagesForDev(args: {
 	} = args;
 	let aborted = false;
 	if (process.platform === "win32") {
-		throw new Error(
+		throw new UserError(
 			"Local development with containers is currently not supported on Windows. You should use WSL instead. You can also set `enable_containers` to false if you do not need to develop the container part of your application."
 		);
 	}
@@ -94,9 +96,9 @@ export async function prepareContainerImagesForDev(args: {
 			});
 		} else {
 			if (!isCloudflareRegistryLink(options.image_uri)) {
-				throw new Error(
+				throw new UserError(
 					`Image "${options.image_uri}" is a registry link but does not point to the Cloudflare container registry.\n` +
-						`To use an existing image from another repository, see https://developers.cloudflare.com/containers/image-management/#using-existing-images`
+						`To use an existing image from another repository, see https://developers.cloudflare.com/containers/platform-details/image-management/#using-pre-built-container-images`
 				);
 			}
 			const pull = await pullImage(dockerPath, options);
@@ -124,24 +126,50 @@ export async function prepareContainerImagesForDev(args: {
 /**
  * Resolve an image name to the full unambiguous name.
  *
- * For now, this only converts images stored in the managed registry to contain
- * the user's account ID in the path.
+ * image:tag -> prepend registry.cloudflare.com/accountid/
+ * registry.cloudflare.com/image:tag -> registry.cloudlfare.com/accountid/image:tag
+ * registry.cloudflare.com/accountid/image:tag -> no change
+ * anyother-registry.com/anything -> no change
  */
 export function resolveImageName(accountId: string, image: string): string {
-	let url: URL;
+	let url: URL | undefined;
 	try {
 		url = new URL(`http://${image}`);
 	} catch {
-		return image;
+		// Invalid URL
+	}
+
+	if (
+		url === undefined ||
+		(!url.host.match(/[:.]/) && url.hostname !== "localhost")
+	) {
+		// Not a valid URL so assume it is in the format image:tag and prepend the registry
+		return getCloudflareRegistryWithAccountNamespace(accountId, image);
 	}
 
 	if (url.hostname !== getCloudflareContainerRegistry()) {
+		// hostname not the managed registry, passthrough
 		return image;
 	}
 
 	if (url.pathname.startsWith(`/${accountId}`)) {
+		// is managed registry and has the account id, passthrough
 		return image;
 	}
 
+	// check if already looks like it has an account id (32 char hex string)
+	const accountIdPattern = /^\/([a-f0-9]{32})\//;
+	const match = accountIdPattern.exec(url.pathname);
+	if (match) {
+		const foundAccountId = match[1];
+		if (foundAccountId !== accountId) {
+			throw new Error(
+				`Image "${image}" does not belong to your account\nImage appears to belong to account: "${foundAccountId}"\nCurrent account: "${accountId}"`
+			);
+		}
+		return image;
+	}
+
+	// is managed registry and doesn't have the account id,add it to the path
 	return `${url.hostname}/${accountId}${url.pathname}`;
 }

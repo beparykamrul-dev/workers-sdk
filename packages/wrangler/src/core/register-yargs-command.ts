@@ -1,10 +1,13 @@
 import chalk from "chalk";
 import { fetchResult } from "../cfetch";
-import { experimental_readRawConfig, readConfig } from "../config";
+import { createCloudflareClient } from "../cfetch/internal";
+import { readConfig } from "../config";
 import { defaultWranglerConfig } from "../config/config";
+import { hasDefinedEnvironments } from "../environments";
 import { FatalError, UserError } from "../errors";
 import { run } from "../experimental-flags";
 import { logger } from "../logger";
+import { writeOutput } from "../output";
 import { dedent } from "../utils/dedent";
 import { isLocal, printResourceLocation } from "../utils/is-local";
 import { printWranglerBanner } from "../wrangler-banner";
@@ -155,8 +158,8 @@ function createHandler(def: CommandDefinition, commandName: string) {
 				: {
 						MULTIWORKER: false,
 						RESOURCES_PROVISION: args.experimentalProvision ?? false,
-						REMOTE_BINDINGS: args.experimentalRemoteBindings ?? false,
 						DEPLOY_REMOTE_DIFF_CHECK: false,
+						AUTOCREATE_RESOURCES: args.experimentalAutoCreate,
 					};
 
 			await run(experimentalFlags, () => {
@@ -170,15 +173,8 @@ function createHandler(def: CommandDefinition, commandName: string) {
 						: defaultWranglerConfig;
 
 				if (def.behaviour?.warnIfMultipleEnvsConfiguredButNoneSpecified) {
-					if (!("env" in args) && config.configPath) {
-						const { rawConfig } = experimental_readRawConfig(
-							{
-								config: config.configPath,
-							},
-							{ hideWarnings: true }
-						);
-						const availableEnvs = Object.keys(rawConfig.env ?? {});
-						if (availableEnvs.length > 0) {
+					if (!("env" in args)) {
+						if (hasDefinedEnvironments(config)) {
 							logger.warn(
 								dedent`
 										Multiple environments are defined in the Wrangler configuration file, but no target environment was specified for the ${commandName.replace(/^wrangler\s+/, "")} command.
@@ -191,6 +187,7 @@ function createHandler(def: CommandDefinition, commandName: string) {
 				}
 
 				return def.handler(args, {
+					sdk: createCloudflareClient(config),
 					config,
 					errors: { UserError, FatalError },
 					logger,
@@ -201,6 +198,18 @@ function createHandler(def: CommandDefinition, commandName: string) {
 			// TODO(telemetry): send command completed event
 		} catch (err) {
 			// TODO(telemetry): send command errored event
+
+			// Write handler failure to output file if one exists
+			if (err instanceof Error) {
+				const code = "code" in err ? (err.code as number) : undefined;
+				const message = "message" in err ? (err.message as string) : undefined;
+				writeOutput({
+					type: "command-failed",
+					version: 1,
+					code,
+					message,
+				});
+			}
 			throw err;
 		}
 	};

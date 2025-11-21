@@ -30,19 +30,19 @@ describe("experimental_getWranglerCommands", () => {
 			    "requiresArg": true,
 			    "type": "string",
 			  },
+			  "experimental-auto-create": Object {
+			    "alias": "x-auto-create",
+			    "default": true,
+			    "describe": "Automatically provision draft bindings with new resources",
+			    "hidden": true,
+			    "type": "boolean",
+			  },
 			  "experimental-provision": Object {
 			    "alias": Array [
 			      "x-provision",
 			    ],
+			    "default": true,
 			    "describe": "Experimental: Enable automatic resource provisioning",
-			    "hidden": true,
-			    "type": "boolean",
-			  },
-			  "experimental-remote-bindings": Object {
-			    "alias": Array [
-			      "x-remote-bindings",
-			    ],
-			    "describe": "Experimental: Enable Remote Bindings",
 			    "hidden": true,
 			    "type": "boolean",
 			  },

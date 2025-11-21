@@ -1,10 +1,15 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { CLOUDFLARE_ACCOUNT_ID } from "../helpers/account-id";
-import { WranglerE2ETestHelper } from "../helpers/e2e-wrangler-test";
+import {
+	importWrangler,
+	WranglerE2ETestHelper,
+} from "../helpers/e2e-wrangler-test";
 import { generateResourceName } from "../helpers/generate-resource-name";
+
+const { unstable_startWorker: startWorker } = await importWrangler();
 
 describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("startWorker - remote bindings", () => {
 	const remoteWorkerName = generateResourceName();
@@ -12,125 +17,110 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)("startWorker - remote bindings", () => {
 
 	beforeAll(async () => {
 		await helper.seed(resolve(__dirname, "./workers"));
-		await helper.run(
-			`wrangler deploy remote-worker.js --name ${remoteWorkerName} --compatibility-date 2025-01-01`
-		);
+		const { cleanup } = await helper.worker({
+			entryPoint: "remote-worker.js",
+			workerName: remoteWorkerName,
+			cleanOnTestFinished: false,
+		});
+		return cleanup;
 	}, 35_000);
 
-	afterAll(async () => {
-		await helper.run(`wrangler delete --name ${remoteWorkerName}`);
+	it("allows connecting to a remote worker", async () => {
+		await helper.seed({
+			"wrangler.json": JSON.stringify({
+				name: "remote-bindings-test",
+				main: "simple-service-binding.js",
+				compatibility_date: "2025-05-07",
+				services: [
+					{
+						binding: "REMOTE_WORKER",
+						service: remoteWorkerName,
+						remote: true,
+					},
+				],
+			}),
+		});
+
+		const worker = await startWorker({
+			config: `${helper.tmpPath}/wrangler.json`,
+			dev: {
+				inspector: false,
+				server: { port: 0 },
+			},
+		});
+
+		await worker.ready;
+
+		await expect(
+			(await worker.fetch("http://example.com")).text()
+		).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
+
+		await worker.dispose();
 	});
 
-	describe.each([
-		{ experimentalRemoteBindings: true },
-		{ experimentalRemoteBindings: false },
-	])(
-		`with experimentalRemoteBindings = $experimentalRemoteBindings`,
-		({ experimentalRemoteBindings }) => {
-			const testOpts: NonNullable<Parameters<typeof it>[1]> = {
-				fails: !experimentalRemoteBindings,
-				retry: !experimentalRemoteBindings ? 0 : undefined,
-			};
-
-			it("allows connecting to a remote worker", testOpts, async () => {
-				await helper.seed({
-					"wrangler.json": JSON.stringify({
-						name: "remote-bindings-test",
-						main: "simple-service-binding.js",
-						compatibility_date: "2025-05-07",
-						services: [
-							{
-								binding: "REMOTE_WORKER",
-								service: remoteWorkerName,
-								experimental_remote: true,
-							},
-						],
-					}),
-				});
-
-				const { unstable_startWorker } = await helper.importWrangler();
-				const worker = await unstable_startWorker({
-					config: `${helper.tmpPath}/wrangler.json`,
-					dev: {
-						experimentalRemoteBindings,
+	it("handles code changes during development", async () => {
+		await helper.seed({
+			"wrangler.json": JSON.stringify({
+				name: "remote-bindings-test",
+				main: "simple-service-binding.js",
+				compatibility_date: "2025-05-07",
+				services: [
+					{
+						binding: "REMOTE_WORKER",
+						service: remoteWorkerName,
+						remote: true,
 					},
-				});
+				],
+			}),
+		});
 
-				await worker.ready;
+		const worker = await startWorker({
+			config: `${helper.tmpPath}/wrangler.json`,
+			dev: {
+				inspector: false,
+				server: { port: 0 },
+			},
+		});
 
-				await expect(
-					(await worker.fetch("http://example.com")).text()
-				).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
+		await worker.ready;
 
-				await worker.dispose();
-			});
+		await expect(
+			(await worker.fetch("http://example.com")).text()
+		).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
 
-			it("handles code changes during development", testOpts, async () => {
-				await helper.seed({
-					"wrangler.json": JSON.stringify({
-						name: "remote-bindings-test",
-						main: "simple-service-binding.js",
-						compatibility_date: "2025-05-07",
-						services: [
-							{
-								binding: "REMOTE_WORKER",
-								service: remoteWorkerName,
-								experimental_remote: true,
-							},
-						],
-					}),
-				});
+		const indexContent = await readFile(
+			`${helper.tmpPath}/simple-service-binding.js`,
+			"utf8"
+		);
+		await writeFile(
+			`${helper.tmpPath}/simple-service-binding.js`,
+			indexContent.replace(
+				"REMOTE<WORKER>:",
+				"The remote worker responded with:"
+			),
+			"utf8"
+		);
 
-				const { unstable_startWorker } = await helper.importWrangler();
+		await setTimeout(500);
 
-				const worker = await unstable_startWorker({
-					config: `${helper.tmpPath}/wrangler.json`,
-					dev: {
-						experimentalRemoteBindings,
-					},
-				});
+		await expect(
+			(await worker.fetch("http://example.com")).text()
+		).resolves.toContain(
+			"The remote worker responded with: Hello from a remote worker"
+		);
 
-				await worker.ready;
+		await writeFile(
+			`${helper.tmpPath}/simple-service-binding.js`,
+			indexContent,
+			"utf8"
+		);
 
-				await expect(
-					(await worker.fetch("http://example.com")).text()
-				).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
+		await setTimeout(500);
 
-				const indexContent = await readFile(
-					`${helper.tmpPath}/simple-service-binding.js`,
-					"utf8"
-				);
-				await writeFile(
-					`${helper.tmpPath}/simple-service-binding.js`,
-					indexContent.replace(
-						"REMOTE<WORKER>:",
-						"The remote worker responded with:"
-					),
-					"utf8"
-				);
+		await expect(
+			(await worker.fetch("http://example.com")).text()
+		).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
 
-				await setTimeout(500);
-
-				await expect(
-					(await worker.fetch("http://example.com")).text()
-				).resolves.toContain(
-					"The remote worker responded with: Hello from a remote worker"
-				);
-
-				await writeFile(
-					`${helper.tmpPath}/simple-service-binding.js`,
-					indexContent,
-					"utf8"
-				);
-
-				await setTimeout(500);
-
-				await expect(
-					(await worker.fetch("http://example.com")).text()
-				).resolves.toContain("REMOTE<WORKER>: Hello from a remote worker");
-
-				await worker.dispose();
-			});
-		}
-	);
+		await worker.dispose();
+	});
 });

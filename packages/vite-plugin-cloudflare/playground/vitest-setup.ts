@@ -1,24 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright-chromium";
-import {
-	createBuilder,
-	createServer,
-	loadConfigFromFile,
-	mergeConfig,
-	preview,
-	Rollup,
-} from "vite";
 import { beforeAll, inject } from "vitest";
+import { getViteModuleToTest } from "./vite-module-to-test";
 import type * as http from "node:http";
 import type { Browser, Page } from "playwright-chromium";
 import type {
 	ConfigEnv,
 	InlineConfig,
 	Logger,
+	LogLevel,
 	PluginOption,
 	PreviewServer,
 	ResolvedConfig,
+	Rollup,
 	UserConfig,
 	ViteDevServer,
 } from "vite";
@@ -31,6 +26,9 @@ export const isWindows = process.platform === "win32";
 
 export const isCINonLinux =
 	process.platform !== "linux" && process.env.CI === "true";
+
+export const isLocalWithoutDockerRunning =
+	process.env.LOCAL_TESTS_WITHOUT_DOCKER === "true";
 
 /**
  * Vite Dev Server when testing serve
@@ -72,6 +70,8 @@ export let browser: Browser = undefined!;
 export let viteTestUrl: string = "";
 export let watcher: Rollup.RollupWatcher | undefined = undefined;
 
+const vite = await getViteModuleToTest();
+
 export function setViteUrl(url: string): void {
 	viteTestUrl = url;
 }
@@ -88,7 +88,7 @@ beforeAll(async (s) => {
 	const suite = s as RunnerTestFile;
 
 	testPath = suite.filepath!;
-	testName = slash(testPath).match(/playground\/([\w-]+)\//)?.[1]!;
+	testName = slash(testPath).match(/playground\/([\w-♫]+)\//)?.[1]!;
 	testDir = path.dirname(testPath);
 	if (testName) {
 		testDir = path.resolve(workspaceRoot, "playground", testName);
@@ -198,7 +198,7 @@ export async function loadConfig(configEnv: ConfigEnv) {
 				`vite.config.${variantName}.${extension}`
 			);
 			if (fs.existsSync(configVariantPath)) {
-				const res = await loadConfigFromFile(configEnv, configVariantPath);
+				const res = await vite.loadConfigFromFile(configEnv, configVariantPath);
 				if (res) {
 					config = res.config;
 					break;
@@ -208,7 +208,7 @@ export async function loadConfig(configEnv: ConfigEnv) {
 	}
 	// config file from test root dir
 	if (!config) {
-		const res = await loadConfigFromFile(configEnv, undefined, rootDir);
+		const res = await vite.loadConfigFromFile(configEnv, undefined, rootDir);
 		if (res) {
 			config = res.config;
 		}
@@ -240,10 +240,11 @@ export async function loadConfig(configEnv: ConfigEnv) {
 		customLogger: createInMemoryLogger(
 			serverLogs.info,
 			serverLogs.warns,
-			serverLogs.errors
+			serverLogs.errors,
+			config?.logLevel
 		),
 	};
-	return mergeConfig(options, config || {});
+	return vite.mergeConfig(options, config || {});
 }
 
 export async function startDefaultServe(): Promise<
@@ -254,7 +255,7 @@ export async function startDefaultServe(): Promise<
 	if (!isBuild) {
 		process.env.VITE_INLINE = "inline-serve";
 		const config = await loadConfig({ command: "serve", mode: "development" });
-		viteServer = await (await createServer(config)).listen();
+		viteServer = await (await vite.createServer(config)).listen();
 		viteTestUrl = viteServer.resolvedUrls!.local[0]!;
 		if (viteServer.config.base === "/") {
 			viteTestUrl = viteTestUrl.replace(/\/$/, "");
@@ -270,7 +271,7 @@ export async function startDefaultServe(): Promise<
 				resolvedConfig = config;
 			},
 		});
-		const buildConfig = mergeConfig(
+		const buildConfig = vite.mergeConfig(
 			await loadConfig({
 				command: "build",
 				mode: "production",
@@ -279,7 +280,7 @@ export async function startDefaultServe(): Promise<
 				plugins: [resolvedPlugin()],
 			}
 		);
-		const builder = await createBuilder(buildConfig);
+		const builder = await vite.createBuilder(buildConfig);
 		await builder.buildApp();
 
 		const previewConfig = await loadConfig({
@@ -291,7 +292,7 @@ export async function startDefaultServe(): Promise<
 		// Make sure we are running from within the playground.
 		// Otherwise workerd will error with messages about not being allowed to escape the starting directory with `..`.
 		process.chdir(previewConfig.root);
-		const previewServer = await preview(previewConfig);
+		const previewServer = await vite.preview(previewConfig);
 		// prevent preview change NODE_ENV
 		process.env.NODE_ENV = _nodeEnv;
 		viteTestUrl = previewServer!.resolvedUrls!.local[0]!;
@@ -322,11 +323,22 @@ export async function notifyRebuildComplete(
 	return watcher.off("event", callback);
 }
 
+// logLevel values taken from the vite source code: https://github.com/vitejs/vite/blob/302f8091b/packages/vite/src/node/logger.ts#L30-L35
+const logLevels: Record<LogLevel, number> = {
+	silent: 0,
+	error: 1,
+	warn: 2,
+	info: 3,
+};
+
 export function createInMemoryLogger(
 	info: string[],
 	warns: string[],
-	errors: string[]
+	errors: string[],
+	logLevel: LogLevel = "info"
 ): Logger {
+	const thresholdLogLevel = logLevels[logLevel];
+
 	const loggedErrors = new WeakSet<Error | Rollup.RollupError>();
 	const warnedMessages = new Set<string>();
 
@@ -335,22 +347,30 @@ export function createInMemoryLogger(
 		hasErrorLogged: (err) => loggedErrors.has(err),
 		clearScreen: () => {},
 		info(msg) {
-			info.push(msg);
+			if (thresholdLogLevel >= logLevels.info) {
+				info.push(msg);
+			}
 		},
 		warn(msg) {
-			warns.push(msg);
-			logger.hasWarned = true;
+			if (thresholdLogLevel >= logLevels.warn) {
+				warns.push(msg);
+				logger.hasWarned = true;
+			}
 		},
 		warnOnce(msg) {
-			if (warnedMessages.has(msg)) return;
-			warns.push(msg);
-			logger.hasWarned = true;
-			warnedMessages.add(msg);
+			if (thresholdLogLevel >= logLevels.warn) {
+				if (warnedMessages.has(msg)) return;
+				warns.push(msg);
+				logger.hasWarned = true;
+				warnedMessages.add(msg);
+			}
 		},
 		error(msg, opts) {
-			errors.push(msg);
-			if (opts?.error) {
-				loggedErrors.add(opts.error);
+			if (thresholdLogLevel >= logLevels.error) {
+				errors.push(msg);
+				if (opts?.error) {
+					loggedErrors.add(opts.error);
+				}
 			}
 		},
 	};

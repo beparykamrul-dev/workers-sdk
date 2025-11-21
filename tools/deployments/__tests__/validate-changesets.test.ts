@@ -22,6 +22,7 @@ describe("findPackageNames()", () => {
 		expect(findPackageNames()).toEqual(
 			new Set([
 				"@cloudflare/chrome-devtools-patches",
+				"@cloudflare/cli",
 				"@cloudflare/kv-asset-handler",
 				"@cloudflare/pages-shared",
 				"@cloudflare/quick-edit",
@@ -33,15 +34,14 @@ describe("findPackageNames()", () => {
 				"@cloudflare/containers-shared",
 				"@cloudflare/vite-plugin",
 				"create-cloudflare",
-				"devprod-status-bot",
-				"edge-preview-authenticated-proxy",
-				"format-errors",
+				"@cloudflare/devprod-status-bot",
+				"@cloudflare/edge-preview-authenticated-proxy",
+				"@cloudflare/format-errors",
 				"miniflare",
-				"playground-preview-worker",
+				"@cloudflare/playground-preview-worker",
 				"solarflare-theme",
-				"turbo-r2-archive",
-				"workers-playground",
-				"workers.new",
+				"@cloudflare/turbo-r2-archive",
+				"@cloudflare/workers-playground",
 				"wrangler",
 			])
 		);

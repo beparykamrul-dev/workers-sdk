@@ -15,15 +15,19 @@ import { printBundleSize } from "../deployment-bundle/bundle-reporter";
 import { clearOutputFilePath } from "../output";
 import { sniffUserAgent } from "../package-manager";
 import { ParseError } from "../parse";
+import { getSubdomainValues } from "../triggers/deploy";
 import { writeAuthConfigFile } from "../user";
 import { diagnoseScriptSizeError } from "../utils/friendly-validator-errors";
+import { captureRequestsFrom } from "./helpers/capture-requests-from";
 import { mockAccountId, mockApiToken } from "./helpers/mock-account-id";
 import { mockAuthDomain } from "./helpers/mock-auth-domain";
 import { mockConsoleMethods } from "./helpers/mock-console";
 import { clearDialogs, mockConfirm, mockPrompt } from "./helpers/mock-dialogs";
-import { mockGetZoneFromHostRequest } from "./helpers/mock-get-zone-from-host";
+import {
+	mockGetZones,
+	mockGetZonesMulti,
+} from "./helpers/mock-get-zone-from-host";
 import { useMockIsTTY } from "./helpers/mock-istty";
-import { mockCollectKnownRoutesRequest } from "./helpers/mock-known-routes";
 import {
 	mockKeyListRequest,
 	mockListKVNamespacesRequest,
@@ -35,11 +39,16 @@ import {
 	mockOAuthFlow,
 } from "./helpers/mock-oauth-flow";
 import { mockUploadWorkerRequest } from "./helpers/mock-upload-worker";
+import { mockGetSettings } from "./helpers/mock-worker-settings";
 import {
 	mockGetWorkerSubdomain,
 	mockSubDomainRequest,
 	mockUpdateWorkerSubdomain,
 } from "./helpers/mock-workers-subdomain";
+import {
+	mockGetZoneWorkerRoutes,
+	mockGetZoneWorkerRoutesMulti,
+} from "./helpers/mock-zone-routes";
 import {
 	createFetchResult,
 	msw,
@@ -54,7 +63,10 @@ import { normalizeString } from "./helpers/normalize";
 import { runInTempDir } from "./helpers/run-in-tmp";
 import { runWrangler } from "./helpers/run-wrangler";
 import { writeWorkerSource } from "./helpers/write-worker-source";
-import { writeWranglerConfig } from "./helpers/write-wrangler-config";
+import {
+	writeRedirectedWranglerConfig,
+	writeWranglerConfig,
+} from "./helpers/write-wrangler-config";
 import type { AssetManifest } from "../assets";
 import type { Config } from "../config";
 import type { CustomDomain, CustomDomainChangeset } from "../deploy/deploy";
@@ -93,7 +105,17 @@ describe("deploy", () => {
 		setIsTTY(true);
 		mockLastDeploymentRequest();
 		mockDeploymentsListRequest();
+		mockPatchScriptSettings();
+		mockGetSettings();
 		msw.use(...mswListNewDeploymentsLatestFull);
+		// Pretend all R2 buckets exist for the purposes of deployment testing.
+		// Otherwise, wrangler deploy would try to provision them. The provisioning
+		// behaviour is tested in provision.test.ts
+		msw.use(
+			http.get("*/accounts/:accountId/r2/buckets/:bucketName", async () => {
+				return HttpResponse.json(createFetchResult({}));
+			})
+		);
 	});
 
 	afterEach(() => {
@@ -117,7 +139,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Uploaded test-name (TIMINGS)
 			Deployed test-name triggers (TIMINGS)
@@ -174,7 +199,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Uploaded test-name (TIMINGS)
 			Deployed test-name triggers (TIMINGS)
@@ -203,7 +231,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Uploaded test-name (TIMINGS)
 			Deployed test-name triggers (TIMINGS)
@@ -228,7 +259,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./index.js --env staging");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Uploaded test-name (TIMINGS)
 			Deployed test-name triggers (TIMINGS)
@@ -289,7 +323,10 @@ describe("deploy", () => {
 		mockSubDomainRequest();
 		await runWrangler("deploy ./some-path/worker/index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding            Resource
@@ -330,7 +367,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./my-worker/index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding            Resource
@@ -405,7 +445,10 @@ describe("deploy", () => {
 
 		await runWrangler("deploy ./my-worker/index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding            Resource
@@ -453,12 +496,18 @@ describe("deploy", () => {
 		).rejects.toThrowErrorMatchingInlineSnapshot(
 			`[APIError: A request to the Cloudflare API (/accounts/some-account-id/workers/services/test-name) failed.]`
 		);
-		expect(std.out).toMatchInlineSnapshot(`
-			"
-			[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/services/test-name) failed.[0m
+		expect(std).toMatchInlineSnapshot(`
+			Object {
+			  "debug": "",
+			  "err": "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/services/test-name) failed.[0m
 
 			  Authentication error [code: 10000]
 
+			",
+			  "info": "",
+			  "out": "
+			 ⛅️ wrangler x.x.x
+			──────────────────
 
 			📎 It looks like you are authenticating Wrangler via a custom API token set in an environment variable.
 			Please ensure it has the correct permissions for this operation.
@@ -475,7 +524,9 @@ describe("deploy", () => {
 			├─┼─┤
 			│ Account Three │ account-3 │
 			└─┴─┘
-			🔓 To see token permissions visit https://dash.cloudflare.com/profile/api-tokens."
+			🔓 To see token permissions visit https://dash.cloudflare.com/profile/api-tokens.",
+			  "warn": "",
+			}
 		`);
 	});
 
@@ -522,7 +573,10 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Worker ID:  abc12345
 				Worker ETag:  etag98765
@@ -559,8 +613,11 @@ describe("deploy", () => {
 			await expect(runWrangler("deploy index.js")).resolves.toBeUndefined();
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Attempting to login via OAuth...
-				Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&scope=account%3Aread%20user%3Aread%20workers%3Awrite%20workers_kv%3Awrite%20workers_routes%3Awrite%20workers_scripts%3Awrite%20workers_tail%3Aread%20d1%3Awrite%20pages%3Awrite%20zone%3Aread%20ssl_certs%3Awrite%20ai%3Awrite%20queues%3Awrite%20pipelines%3Awrite%20secrets_store%3Awrite%20containers%3Awrite%20cloudchamber%3Awrite%20offline_access&state=MOCK_STATE_PARAM&code_challenge=MOCK_CODE_CHALLENGE&code_challenge_method=S256
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Attempting to login via OAuth...
+				Opening a link in your default browser: https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&scope=account%3Aread%20user%3Aread%20workers%3Awrite%20workers_kv%3Awrite%20workers_routes%3Awrite%20workers_scripts%3Awrite%20workers_tail%3Aread%20d1%3Awrite%20pages%3Awrite%20zone%3Aread%20ssl_certs%3Awrite%20ai%3Awrite%20queues%3Awrite%20pipelines%3Awrite%20secrets_store%3Awrite%20containers%3Awrite%20cloudchamber%3Awrite%20connectivity%3Aadmin%20offline_access&state=MOCK_STATE_PARAM&code_challenge=MOCK_CODE_CHALLENGE&code_challenge_method=S256
 				Successfully logged in.
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
@@ -600,8 +657,11 @@ describe("deploy", () => {
 				expect(accessTokenRequest.actual).toEqual(accessTokenRequest.expected);
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Attempting to login via OAuth...
-					Opening a link in your default browser: https://dash.staging.cloudflare.com/oauth2/auth?response_type=code&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&scope=account%3Aread%20user%3Aread%20workers%3Awrite%20workers_kv%3Awrite%20workers_routes%3Awrite%20workers_scripts%3Awrite%20workers_tail%3Aread%20d1%3Awrite%20pages%3Awrite%20zone%3Aread%20ssl_certs%3Awrite%20ai%3Awrite%20queues%3Awrite%20pipelines%3Awrite%20secrets_store%3Awrite%20containers%3Awrite%20cloudchamber%3Awrite%20offline_access&state=MOCK_STATE_PARAM&code_challenge=MOCK_CODE_CHALLENGE&code_challenge_method=S256
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Attempting to login via OAuth...
+					Opening a link in your default browser: https://dash.staging.cloudflare.com/oauth2/auth?response_type=code&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&scope=account%3Aread%20user%3Aread%20workers%3Awrite%20workers_kv%3Awrite%20workers_routes%3Awrite%20workers_scripts%3Awrite%20workers_tail%3Aread%20d1%3Awrite%20pages%3Awrite%20zone%3Aread%20ssl_certs%3Awrite%20ai%3Awrite%20queues%3Awrite%20pipelines%3Awrite%20secrets_store%3Awrite%20containers%3Awrite%20cloudchamber%3Awrite%20connectivity%3Aadmin%20offline_access&state=MOCK_STATE_PARAM&code_challenge=MOCK_CODE_CHALLENGE&code_challenge_method=S256
 					Successfully logged in.
 					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
@@ -627,7 +687,10 @@ describe("deploy", () => {
 			await expect(runWrangler("deploy index.js")).resolves.toBeUndefined();
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -661,7 +724,10 @@ describe("deploy", () => {
 				await runWrangler("deploy index.js");
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -685,7 +751,10 @@ describe("deploy", () => {
 				await runWrangler("deploy index.js");
 
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -859,12 +928,15 @@ describe("deploy", () => {
 			mockSubDomainRequest();
 			mockUploadWorkerRequest({
 				env: "some-env",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 
 			await runWrangler("deploy index.js --env some-env");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-some-env (TIMINGS)
 				Deployed test-name-some-env triggers (TIMINGS)
@@ -881,12 +953,15 @@ describe("deploy", () => {
 				writeWorkerSource();
 				mockSubDomainRequest();
 				mockUploadWorkerRequest({
-					legacyEnv: true,
+					useServiceEnvironments: false,
 				});
 
 				await runWrangler("deploy index.js --legacy-env true");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -903,12 +978,15 @@ describe("deploy", () => {
 				mockSubDomainRequest();
 				mockUploadWorkerRequest({
 					env: "some-env",
-					legacyEnv: true,
+					useServiceEnvironments: false,
 				});
 
 				await runWrangler("deploy index.js --env some-env --legacy-env true");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name-some-env (TIMINGS)
 					Deployed test-name-some-env triggers (TIMINGS)
@@ -925,12 +1003,15 @@ describe("deploy", () => {
 				mockSubDomainRequest();
 				mockUploadWorkerRequest({
 					env: "some-env",
-					legacyEnv: true,
+					useServiceEnvironments: false,
 				});
 
 				await runWrangler("deploy index.js --env some-env --legacy-env true");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name-some-env (TIMINGS)
 					Deployed test-name-some-env triggers (TIMINGS)
@@ -982,7 +1063,7 @@ describe("deploy", () => {
 				mockUploadWorkerRequest({
 					env: "some-env",
 					expectedScriptName: "voyager",
-					legacyEnv: true,
+					useServiceEnvironments: false,
 				});
 				await runWrangler(
 					"deploy index.js --name voyager --env some-env --legacy-env true"
@@ -996,12 +1077,15 @@ describe("deploy", () => {
 				writeWorkerSource();
 				mockSubDomainRequest();
 				mockUploadWorkerRequest({
-					legacyEnv: false,
+					useServiceEnvironments: true,
 				});
 
 				await runWrangler("deploy index.js --legacy-env false");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -1012,8 +1096,8 @@ describe("deploy", () => {
 				expect(std.warn).toMatchInlineSnapshot(`
 					"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					"
 				`);
@@ -1025,13 +1109,17 @@ describe("deploy", () => {
 				mockSubDomainRequest();
 				mockUploadWorkerRequest({
 					env: "some-env",
-					legacyEnv: false,
+					useServiceEnvironments: true,
 					useOldUploadApi: true,
 				});
 
 				await runWrangler("deploy index.js --env some-env --legacy-env false");
+
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (some-env) (TIMINGS)
 					Deployed test-name (some-env) triggers (TIMINGS)
@@ -1042,8 +1130,8 @@ describe("deploy", () => {
 				expect(std.warn).toMatchInlineSnapshot(`
 					"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					"
 				`);
@@ -1076,7 +1164,10 @@ describe("deploy", () => {
 		mockSubDomainRequest();
 		await runWrangler("deploy ./some-path/worker/index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding            Resource
@@ -1098,6 +1189,11 @@ describe("deploy", () => {
 			writeWorkerSource();
 			mockUpdateWorkerSubdomain({ enabled: false });
 			mockUploadWorkerRequest({ expectedType: "esm" });
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZones("example.com", [{ id: "example-com-id" }]);
+			mockGetZoneWorkerRoutes("example-com-id");
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			mockPublishRoutesRequest({ routes: ["example.com/some-route/*"] });
 			await runWrangler("deploy ./index");
 		});
@@ -1117,7 +1213,10 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -1136,27 +1235,64 @@ describe("deploy", () => {
 			writeWranglerConfig({
 				routes: [
 					"some-example.com/some-route/*",
-					{ pattern: "*a-boring-website.com", zone_id: "54sdf7fsda" },
+					{ pattern: "*a-boring-website.com", zone_id: "a-boring-website-id" },
 					{
 						pattern: "*another-boring-website.com",
 						zone_name: "some-zone.com",
 					},
-					{ pattern: "example.com/some-route/*", zone_id: "JGHFHG654gjcj" },
+					{ pattern: "example.com/some-route/*", zone_id: "example-com-id" },
 					"more-examples.com/*",
 				],
 			});
 			writeWorkerSource();
 			mockUpdateWorkerSubdomain({ enabled: false });
 			mockUploadWorkerRequest({ expectedType: "esm" });
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZonesMulti({
+				"some-example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "some-example-com-id" }],
+				},
+				"a-boring-website.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "a-boring-website-id" }],
+				},
+				"another-boring-website.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "another-boring-website-id" }],
+				},
+				"some-zone.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "some-zone-id" }],
+				},
+				"example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "example-com-id" }],
+				},
+				"more-examples.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "more-examples-id" }],
+				},
+			});
+			mockGetZoneWorkerRoutesMulti({
+				"some-example-com-id": [],
+				"a-boring-website-id": [],
+				"another-boring-website-id": [],
+				"some-zone-id": [],
+				"example-com-id": [],
+				"more-examples-id": [],
+			});
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			mockPublishRoutesRequest({
 				routes: [
 					"some-example.com/some-route/*",
-					{ pattern: "*a-boring-website.com", zone_id: "54sdf7fsda" },
+					{ pattern: "*a-boring-website.com", zone_id: "a-boring-website-id" },
 					{
 						pattern: "*another-boring-website.com",
 						zone_name: "some-zone.com",
 					},
-					{ pattern: "example.com/some-route/*", zone_id: "JGHFHG654gjcj" },
+					{ pattern: "example.com/some-route/*", zone_id: "example-com-id" },
 					"more-examples.com/*",
 				],
 			});
@@ -1166,14 +1302,17 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
 				  some-example.com/some-route/*
-				  *a-boring-website.com (zone id: 54sdf7fsda)
+				  *a-boring-website.com (zone id: a-boring-website-id)
 				  *another-boring-website.com (zone name: some-zone.com)
-				  example.com/some-route/* (zone id: JGHFHG654gjcj)
+				  example.com/some-route/* (zone id: example-com-id)
 				  more-examples.com/*
 				Current Version ID: Galaxy-Class",
 				  "warn": "",
@@ -1195,7 +1334,7 @@ describe("deploy", () => {
 			mockUploadWorkerRequest();
 			mockGetWorkerSubdomain({ enabled: false });
 			mockGetZones("owned-zone.com", [{ id: "owned-zone-id-1" }]);
-			mockGetWorkerRoutes("owned-zone-id-1");
+			mockGetZoneWorkerRoutes("owned-zone-id-1");
 			mockPublishRoutesRequest({
 				routes: [
 					{
@@ -1210,7 +1349,10 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -1235,7 +1377,7 @@ describe("deploy", () => {
 			mockUploadWorkerRequest();
 			mockGetWorkerSubdomain({ enabled: false });
 			mockGetZones("owned-zone.com", [{ id: "owned-zone-id-1" }]);
-			mockGetWorkerRoutes("owned-zone-id-1");
+			mockGetZoneWorkerRoutes("owned-zone-id-1");
 			mockPublishRoutesRequest({
 				routes: [
 					{
@@ -1250,7 +1392,10 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -1267,12 +1412,18 @@ describe("deploy", () => {
 					staging: {
 						routes: [
 							"some-example.com/some-route/*",
-							{ pattern: "*a-boring-website.com", zone_id: "54sdf7fsda" },
+							{
+								pattern: "*a-boring-website.com",
+								zone_id: "a-boring-website-id",
+							},
 							{
 								pattern: "*another-boring-website.com",
 								zone_name: "some-zone.com",
 							},
-							{ pattern: "example.com/some-route/*", zone_id: "JGHFHG654gjcj" },
+							{
+								pattern: "example.com/some-route/*",
+								zone_id: "example-com-id",
+							},
 							"more-examples.com/*",
 						],
 					},
@@ -1283,27 +1434,64 @@ describe("deploy", () => {
 			mockUpdateWorkerSubdomain({
 				enabled: false,
 				env: "staging",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 			});
 			mockUploadWorkerRequest({
 				expectedType: "esm",
 				env: "staging",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 				useOldUploadApi: true,
 			});
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZonesMulti({
+				"some-example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "some-example-com-id" }],
+				},
+				"a-boring-website.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "a-boring-website-id" }],
+				},
+				"another-boring-website.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "another-boring-website-id" }],
+				},
+				"some-zone.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "some-zone-id" }],
+				},
+				"example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "example-com-id" }],
+				},
+				"more-examples.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "more-examples-id" }],
+				},
+			});
+			mockGetZoneWorkerRoutesMulti({
+				"some-example-com-id": [],
+				"a-boring-website-id": [],
+				"another-boring-website-id": [],
+				"some-zone-id": [],
+				"example-com-id": [],
+				"more-examples-id": [],
+			});
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			mockPublishRoutesRequest({
 				routes: [
 					"some-example.com/some-route/*",
-					{ pattern: "*a-boring-website.com", zone_id: "54sdf7fsda" },
+					{ pattern: "*a-boring-website.com", zone_id: "a-boring-website-id" },
 					{
 						pattern: "*another-boring-website.com",
 						zone_name: "some-zone.com",
 					},
-					{ pattern: "example.com/some-route/*", zone_id: "JGHFHG654gjcj" },
+					{ pattern: "example.com/some-route/*", zone_id: "example-com-id" },
 					"more-examples.com/*",
 				],
 				env: "staging",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 			});
 			await runWrangler("deploy ./index --legacy-env false --env staging");
 			expect(std).toMatchInlineSnapshot(`
@@ -1311,20 +1499,23 @@ describe("deploy", () => {
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (staging) (TIMINGS)
 				Deployed test-name (staging) triggers (TIMINGS)
 				  some-example.com/some-route/*
-				  *a-boring-website.com (zone id: 54sdf7fsda)
+				  *a-boring-website.com (zone id: a-boring-website-id)
 				  *another-boring-website.com (zone name: some-zone.com)
-				  example.com/some-route/* (zone id: JGHFHG654gjcj)
+				  example.com/some-route/* (zone id: example-com-id)
 				  more-examples.com/*
 				Current Version ID: Galaxy-Class",
 				  "warn": "[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-				    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-				  the future. DO NOT USE IN PRODUCTION.
+				    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+				  PRODUCTION.
 
 				",
 				}
@@ -1343,17 +1534,34 @@ describe("deploy", () => {
 			writeWorkerSource();
 			mockUpdateWorkerSubdomain({
 				enabled: false,
-				legacyEnv: true,
+				useServiceEnvironments: false,
 				env: "dev",
 			});
 			mockUploadWorkerRequest({
 				expectedType: "esm",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 				env: "dev",
 			});
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZonesMulti({
+				"example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "example-com-id" }],
+				},
+				"dev-example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "dev-example-com-id" }],
+				},
+			});
+			mockGetZoneWorkerRoutesMulti({
+				"example-com-id": [],
+				"dev-example-com-id": [],
+			});
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			mockPublishRoutesRequest({
 				routes: ["dev-example.com/some-route/*"],
-				legacyEnv: true,
+				useServiceEnvironments: false,
 				env: "dev",
 			});
 			await runWrangler("deploy ./index --env dev --legacy-env true");
@@ -1374,6 +1582,23 @@ describe("deploy", () => {
 				expectedType: "esm",
 				env: "dev",
 			});
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZonesMulti({
+				"example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "example-com-id" }],
+				},
+				"dev-example.com": {
+					accountId: "some-account-id",
+					zones: [{ id: "dev-example-com-id" }],
+				},
+			});
+			mockGetZoneWorkerRoutesMulti({
+				"example-com-id": [],
+				"dev-example-com-id": [],
+			});
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 			mockPublishRoutesRequest({
 				routes: ["dev-example.com/some-route/*"],
 				env: "dev",
@@ -1388,42 +1613,46 @@ describe("deploy", () => {
 			writeWorkerSource();
 			mockUpdateWorkerSubdomain({ enabled: false });
 			mockUploadWorkerRequest({ expectedType: "esm" });
-			// Simulate the bulk-routes API failing with a not authorized error.
-			mockUnauthorizedPublishRoutesRequest();
-			// Simulate that the worker has already been deployed to another route in this zone.
-			mockCollectKnownRoutesRequest([
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZones("example.com", [{ id: "example-com-id" }]);
+			mockGetZoneWorkerRoutes("example-com-id", [
+				// Simulate that the worker has already been deployed to another route.
 				{
 					pattern: "foo.example.com/other-route",
 					script: "test-name",
 				},
 			]);
-			mockGetZoneFromHostRequest("example.com", "some-zone-id");
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+			// Simulate the bulk-routes API failing with a not authorized error.
+			mockUnauthorizedPublishRoutesRequest();
 			mockPublishRoutesFallbackRequest({
 				pattern: "example.com/some-route/*",
 				script: "test-name",
 			});
 			await runWrangler("deploy ./index");
 
+			expect(std.info).toMatchInlineSnapshot(`
+				"The current authentication token does not have 'All Zones' permissions.
+				Falling back to using the zone-based API endpoint to update each route individually.
+				Note that there is no access to routes associated with zones that the API token does not have permission for.
+				Existing routes for this Worker in such zones will not be deleted."
+			`);
 			expect(std.err).toMatchInlineSnapshot(`""`);
 			expect(std.warn).toMatchInlineSnapshot(`
-			"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mThe current authentication token does not have 'All Zones' permissions.[0m
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mPreviously deployed routes:[0m
 
-			  Falling back to using the zone-based API endpoint to update each route individually.
-			  Note that there is no access to routes associated with zones that the API token does not have
-			  permission for.
-			  Existing routes for this Worker in such zones will not be deleted.
+				  The following routes were already associated with this worker, and have not been deleted:
+				   - \\"foo.example.com/other-route\\"
+				  If these routes are not wanted then you can remove them in the dashboard.
 
-
-			[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mPreviously deployed routes:[0m
-
-			  The following routes were already associated with this worker, and have not been deleted:
-			   - \\"foo.example.com/other-route\\"
-			  If these routes are not wanted then you can remove them in the dashboard.
-
-			"
-		`);
+				"
+			`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -1438,18 +1667,21 @@ describe("deploy", () => {
 				legacy_env: false,
 			});
 			writeWorkerSource();
-			mockUpdateWorkerSubdomain({ env: "staging", enabled: false });
 			mockUploadWorkerRequest({ env: "staging", expectedType: "esm" });
-			// Simulate the bulk-routes API failing with a not authorized error.
-			mockUnauthorizedPublishRoutesRequest({ env: "staging" });
-			// Simulate that the worker has already been deployed to another route in this zone.
-			mockCollectKnownRoutesRequest([
+			mockUpdateWorkerSubdomain({ env: "staging", enabled: false });
+			// These run during route conflict resolution.
+			// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+			mockGetZones("example.com", [{ id: "example-com-id" }]);
+			mockGetZoneWorkerRoutes("example-com-id", [
+				// Simulate that the worker has already been deployed to another route.
 				{
 					pattern: "foo.example.com/other-route",
 					script: "test-name",
 				},
 			]);
-			mockGetZoneFromHostRequest("example.com", "some-zone-id");
+			// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+			// Simulate the bulk-routes API failing with a not authorized error.
+			mockUnauthorizedPublishRoutesRequest({ env: "staging" });
 			mockPublishRoutesFallbackRequest({
 				pattern: "example.com/some-route/*",
 				script: "test-name",
@@ -1469,6 +1701,11 @@ describe("deploy", () => {
 				writeWorkerSource();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("api.example.com", [{ id: "api-example-com-id" }]);
+				mockGetZoneWorkerRoutes("api-example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({});
 				mockPublishCustomDomainsRequest({
 					publishFlags: {
@@ -1489,6 +1726,11 @@ describe("deploy", () => {
 				writeWorkerSource();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("api.example.com", [{ id: "api-example-com-id" }]);
+				mockGetZoneWorkerRoutes("api-example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({
 					originConflicts: [
 						{
@@ -1534,6 +1776,11 @@ Update them to point to this script instead?`,
 				writeWorkerSource();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("api.example.com", [{ id: "api-example-com-id" }]);
+				mockGetZoneWorkerRoutes("api-example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({
 					dnsRecordConflicts: [
 						{
@@ -1571,6 +1818,11 @@ Update them to point to this script instead?`,
 				writeWorkerSource();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("api.example.com", [{ id: "api-example-com-id" }]);
+				mockGetZoneWorkerRoutes("api-example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({
 					originConflicts: [
 						{
@@ -1663,6 +1915,11 @@ Update them to point to this script instead?`,
 				writeWorkerSource();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("api.example.com", [{ id: "api-example-com-id" }]);
+				mockGetZoneWorkerRoutes("api-example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({
 					originConflicts: [
 						{
@@ -1698,8 +1955,8 @@ Update them to point to this script instead?`,
 				writeWranglerConfig({});
 				writeWorkerSource();
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				mockUpdateWorkerSubdomain({ enabled: false });
 				mockCustomDomainsChangesetRequest({});
 				mockPublishCustomDomainsRequest({
 					publishFlags: {
@@ -1718,8 +1975,8 @@ Update them to point to this script instead?`,
 				writeWranglerConfig({});
 				writeWorkerSource();
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				mockUpdateWorkerSubdomain({ enabled: false });
 				mockCustomDomainsChangesetRequest({});
 				mockPublishCustomDomainsRequest({
 					publishFlags: {
@@ -1748,6 +2005,23 @@ Update them to point to this script instead?`,
 				mockSubDomainRequest();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZonesMulti({
+					"example.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "example-com-id" }],
+					},
+					"api.example.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "api-example-com-id" }],
+					},
+				});
+				mockGetZoneWorkerRoutesMulti({
+					"example-com-id": [],
+					"api-example-com-id": [],
+				});
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({});
 				mockPublishCustomDomainsRequest({
 					publishFlags: {
@@ -1814,6 +2088,28 @@ Update them to point to this script instead?`,
 				mockSubDomainRequest();
 				mockUpdateWorkerSubdomain({ enabled: false });
 				mockUploadWorkerRequest({ expectedType: "esm" });
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZonesMulti({
+					"config.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "config-com-id" }],
+					},
+					"api.example.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "api-example-com-id" }],
+					},
+					"cli.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "cli-com-id" }],
+					},
+				});
+				mockGetZoneWorkerRoutesMulti({
+					"config-com-id": [],
+					"api-example-com-id": [],
+					"cli-com-id": [],
+				});
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockCustomDomainsChangesetRequest({});
 				mockPublishCustomDomainsRequest({
 					publishFlags: {
@@ -1891,14 +2187,14 @@ Update them to point to this script instead?`,
 						"simple.co.uk/*",
 						"*/*",
 						"*/blog/*",
-						{ pattern: "example.com/blog/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/abc/def/*", zone_id: "asdfadsf" },
+						{ pattern: "example.com/blog/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/abc/def/*", zone_id: "example-com-id" },
 					],
 				});
 				await mockAUSRequest([]);
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: false });
 				mockUploadWorkerRequest({
 					expectedAssets: {
 						jwt: "<<aus-completion-token>>",
@@ -1906,6 +2202,23 @@ Update them to point to this script instead?`,
 					},
 					expectedType: "none",
 				});
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZonesMulti({
+					"simple.co.uk": {
+						accountId: "some-account-id",
+						zones: [{ id: "simple-co-uk-id" }],
+					},
+					"example.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "example-com-id" }],
+					},
+				});
+				mockGetZoneWorkerRoutesMulti({
+					"simple-co-uk-id": [],
+					"example-com-id": [],
+				});
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockPublishRoutesRequest({
 					routes: [
 						// @ts-expect-error - this is what is expected
@@ -1926,15 +2239,15 @@ Update them to point to this script instead?`,
 						},
 						{
 							pattern: "example.com/blog/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/abc/def/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 					],
 				});
@@ -1955,7 +2268,10 @@ Update them to point to this script instead?`,
 					"
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -1963,9 +2279,9 @@ Update them to point to this script instead?`,
 					  simple.co.uk/*
 					  */*
 					  */blog/*
-					  example.com/blog/* (zone id: asdfadsf)
-					  example.com/* (zone id: asdfadsf)
-					  example.com/abc/def/* (zone id: asdfadsf)
+					  example.com/blog/* (zone id: example-com-id)
+					  example.com/* (zone id: example-com-id)
+					  example.com/abc/def/* (zone id: example-com-id)
 					Current Version ID: Galaxy-Class"
 				`);
 			});
@@ -1973,9 +2289,9 @@ Update them to point to this script instead?`,
 			it("does not mention 404s hit a Worker if it's assets only", async () => {
 				writeWranglerConfig({
 					routes: [
-						{ pattern: "example.com/blog/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/abc/def/*", zone_id: "asdfadsf" },
+						{ pattern: "example.com/blog/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/abc/def/*", zone_id: "example-com-id" },
 					],
 					assets: {
 						directory: "assets",
@@ -1983,7 +2299,7 @@ Update them to point to this script instead?`,
 				});
 				await mockAUSRequest([]);
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: false });
 				mockUploadWorkerRequest({
 					expectedAssets: {
 						jwt: "<<aus-completion-token>>",
@@ -1991,19 +2307,24 @@ Update them to point to this script instead?`,
 					},
 					expectedType: "none",
 				});
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("example.com", [{ id: "example-com-id" }]);
+				mockGetZoneWorkerRoutes("example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockPublishRoutesRequest({
 					routes: [
 						{
 							pattern: "example.com/blog/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/abc/def/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 					],
 				});
@@ -2021,13 +2342,16 @@ Update them to point to this script instead?`,
 					"
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
-					  example.com/blog/* (zone id: asdfadsf)
-					  example.com/* (zone id: asdfadsf)
-					  example.com/abc/def/* (zone id: asdfadsf)
+					  example.com/blog/* (zone id: example-com-id)
+					  example.com/* (zone id: example-com-id)
+					  example.com/abc/def/* (zone id: example-com-id)
 					Current Version ID: Galaxy-Class"
 				`);
 			});
@@ -2035,9 +2359,9 @@ Update them to point to this script instead?`,
 			it("does mention hitting the Worker on 404 if there is one", async () => {
 				writeWranglerConfig({
 					routes: [
-						{ pattern: "example.com/blog/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/abc/def/*", zone_id: "asdfadsf" },
+						{ pattern: "example.com/blog/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/abc/def/*", zone_id: "example-com-id" },
 					],
 					assets: {
 						directory: "assets",
@@ -2046,7 +2370,7 @@ Update them to point to this script instead?`,
 				writeWorkerSource();
 				await mockAUSRequest([]);
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: false });
 				mockUploadWorkerRequest({
 					expectedAssets: {
 						jwt: "<<aus-completion-token>>",
@@ -2055,19 +2379,24 @@ Update them to point to this script instead?`,
 					expectedType: "esm",
 					expectedMainModule: "index.js",
 				});
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZones("example.com", [{ id: "example-com-id" }]);
+				mockGetZoneWorkerRoutes("example-com-id", []);
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockPublishRoutesRequest({
 					routes: [
 						{
 							pattern: "example.com/blog/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/abc/def/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 					],
 				});
@@ -2087,13 +2416,16 @@ Update them to point to this script instead?`,
 					"
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
-					  example.com/blog/* (zone id: asdfadsf)
-					  example.com/* (zone id: asdfadsf)
-					  example.com/abc/def/* (zone id: asdfadsf)
+					  example.com/blog/* (zone id: example-com-id)
+					  example.com/* (zone id: example-com-id)
+					  example.com/abc/def/* (zone id: example-com-id)
 					Current Version ID: Galaxy-Class"
 				`);
 			});
@@ -2105,9 +2437,9 @@ Update them to point to this script instead?`,
 						"simple.co.uk/*",
 						"*/*",
 						"*/blog/*",
-						{ pattern: "example.com/blog/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/*", zone_id: "asdfadsf" },
-						{ pattern: "example.com/abc/def/*", zone_id: "asdfadsf" },
+						{ pattern: "example.com/blog/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/*", zone_id: "example-com-id" },
+						{ pattern: "example.com/abc/def/*", zone_id: "example-com-id" },
 					],
 					assets: {
 						directory: "assets",
@@ -2116,7 +2448,7 @@ Update them to point to this script instead?`,
 				});
 				await mockAUSRequest([]);
 				mockSubDomainRequest();
-				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+				mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: false });
 				mockUploadWorkerRequest({
 					expectedAssets: {
 						jwt: "<<aus-completion-token>>",
@@ -2126,6 +2458,23 @@ Update them to point to this script instead?`,
 					},
 					expectedType: "none",
 				});
+				// These run during route conflict resolution.
+				// vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv
+				mockGetZonesMulti({
+					"simple.co.uk": {
+						accountId: "some-account-id",
+						zones: [{ id: "simple-co-uk-id" }],
+					},
+					"example.com": {
+						accountId: "some-account-id",
+						zones: [{ id: "example-com-id" }],
+					},
+				});
+				mockGetZoneWorkerRoutesMulti({
+					"simple-co-uk-id": [],
+					"example-com-id": [],
+				});
+				// ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 				mockPublishRoutesRequest({
 					routes: [
 						// @ts-expect-error - this is what is expected
@@ -2146,15 +2495,15 @@ Update them to point to this script instead?`,
 						},
 						{
 							pattern: "example.com/blog/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 						{
 							pattern: "example.com/abc/def/*",
-							zone_id: "asdfadsf",
+							zone_id: "example-com-id",
 						},
 					],
 				});
@@ -2166,7 +2515,10 @@ Update them to point to this script instead?`,
 
 				expect(std.warn).toMatchInlineSnapshot(`""`);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -2174,9 +2526,9 @@ Update them to point to this script instead?`,
 					  simple.co.uk/*
 					  */*
 					  */blog/*
-					  example.com/blog/* (zone id: asdfadsf)
-					  example.com/* (zone id: asdfadsf)
-					  example.com/abc/def/* (zone id: asdfadsf)
+					  example.com/blog/* (zone id: example-com-id)
+					  example.com/* (zone id: example-com-id)
+					  example.com/abc/def/* (zone id: example-com-id)
 					Current Version ID: Galaxy-Class"
 				`);
 			});
@@ -2231,7 +2583,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2253,7 +2608,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2272,7 +2630,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2293,7 +2654,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2311,7 +2675,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy index.ts");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2333,7 +2700,10 @@ Update them to point to this script instead?`,
 			await runWrangler("deploy index.ts");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2366,7 +2736,10 @@ export default{
 			mockSubDomainRequest();
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2393,7 +2766,10 @@ export default{
 			mockSubDomainRequest();
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2412,7 +2788,10 @@ export default{
 			await runWrangler("deploy ./src/index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2455,7 +2834,10 @@ export default {};`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				No bindings found.
 				--dry-run: exiting now.",
 				  "warn": "",
@@ -2490,7 +2872,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				No bindings found.
 				--dry-run: exiting now.",
 				  "warn": "[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mThe entrypoint index.js has exports like an ES Module, but hasn't defined a default export like a module worker normally would. Building the worker using \\"service-worker\\" format...[0m
@@ -2513,7 +2898,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./src/index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -2538,7 +2926,12 @@ addEventListener('fetch', event => {});`
 				  - "site.bucket" is a required field.]
 			`);
 
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mProcessing wrangler.toml configuration:[0m
 
@@ -2595,7 +2988,10 @@ addEventListener('fetch', event => {});`
 				 + file-2.5938485188.txt (uploading new version of file-2.txt)
 				Uploading 2 new assets...
 				Uploaded 100% [2 out of 2]",
-				  "out": "↗️  Done syncing assets
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -2653,7 +3049,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -2729,7 +3128,12 @@ addEventListener('fetch', event => {});`
 			`
 			);
 
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mMissing entry-point to Worker script or to assets directory[0m
 
@@ -2943,6 +3347,9 @@ addEventListener('fetch', event => {});`
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 
 
 					No compatibility date found Defaulting to today: 2024-01-01
@@ -3006,6 +3413,9 @@ addEventListener('fetch', event => {});`
 				`);
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 
 					No compatibility date found Defaulting to today: 2024-01-01
 
@@ -3117,6 +3527,9 @@ addEventListener('fetch', event => {});`
 				expect(fs.existsSync("wrangler.jsonc")).toBe(false);
 				expect(std.out).toMatchInlineSnapshot(`
 					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+
 
 					No compatibility date found Defaulting to today: 2024-01-01
 
@@ -3169,7 +3582,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3226,7 +3642,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3290,7 +3709,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3391,7 +3813,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"┌─┬─┬─┐
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				┌─┬─┬─┐
 				│ Name │ Type │ Size │
 				├─┼─┼─┤
 				│ a/1.mjs │ esm │ xx KiB │
@@ -3460,7 +3885,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (some-env) (TIMINGS)
@@ -3471,8 +3899,8 @@ addEventListener('fetch', event => {});`
 			expect(std.err).toMatchInlineSnapshot(`""`);
 		});
 
-		it("should make environment specific kv namespace for assets, even for legacy envs", async () => {
-			// And this is the same test as the one before this, but with legacyEnv:true
+		it("should make environment specific kv namespace for assets, even for wrangler environments", async () => {
+			// And this is the same test as the one before this, but with useServiceEnvironments:false
 			const assets = [
 				{ filePath: "file-1.txt", content: "Content of file-1" },
 				{ filePath: "file-2.txt", content: "Content of file-2" },
@@ -3491,7 +3919,7 @@ addEventListener('fetch', event => {});`
 			writeWorkerSource();
 			writeAssets(assets);
 			mockUploadWorkerRequest({
-				legacyEnv: true,
+				useServiceEnvironments: false,
 				env: "some-env",
 				expectedBindings: [
 					{
@@ -3516,7 +3944,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-some-env (TIMINGS)
@@ -3557,7 +3988,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3604,7 +4038,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3651,7 +4088,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3699,7 +4139,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3747,7 +4190,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3795,7 +4241,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3843,7 +4292,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3893,7 +4345,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3947,7 +4402,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [1 out of 1]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -3999,7 +4457,12 @@ addEventListener('fetch', event => {});`
 			Building list of assets to upload...
 			 + large-file.0ea0637a45.txt (uploading new version of large-file.txt)"
 		`);
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 			        "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mFile too-large-file.txt is too big, it should be under 25 MiB. See https://developers.cloudflare.com/workers/platform/limits#kv-limits[0m
 
@@ -4057,7 +4520,10 @@ addEventListener('fetch', event => {});`
 
 			expect(std.debug).toMatchInlineSnapshot(`""`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -4133,7 +4599,12 @@ addEventListener('fetch', event => {});`
 			"Fetching list of already uploaded assets...
 			Building list of assets to upload..."
 		`);
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 			        "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mThe asset path key \\"folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/folder/file.3da0d0cd12.txt\\" exceeds the maximum key size limit of 512. See https://developers.cloudflare.com/workers/platform/limits#kv-limits\\",[0m
 
@@ -4196,7 +4667,10 @@ addEventListener('fetch', event => {});`
 			Removing 2 stale assets..."
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -4256,7 +4730,10 @@ addEventListener('fetch', event => {});`
 			Uploaded 100% [2 out of 2]"
 		`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"↗️  Done syncing assets
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -4301,7 +4778,10 @@ addEventListener('fetch', event => {});`
 				 + file-2.5938485188.txt (uploading new version of file-2.txt)
 				Uploading 2 new assets...
 				Uploaded 100% [2 out of 2]",
-				  "out": "↗️  Done syncing assets
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				↗️  Done syncing assets
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -4516,7 +4996,10 @@ addEventListener('fetch', event => {});`
 					   (truncating changed assets log, set \`WRANGLER_LOG=debug\` environment variable to see full diff)
 					Uploading 110 new assets...
 					Uploaded 100% [110 out of 110]",
-					  "out": "↗️  Done syncing assets
+					  "out": "
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					↗️  Done syncing assets
 					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
@@ -5766,6 +6249,109 @@ addEventListener('fetch', event => {});`
 		});
 	});
 
+	describe("workers_dev defaults", () => {
+		const tests = [
+			// workers_dev
+			{
+				name: "workers_dev=undefined, routes empty",
+				config_workers_dev: undefined,
+				config_preview_urls: false,
+				config_routes: [],
+				expected: {
+					workers_dev: true,
+					preview_urls: false,
+				},
+			},
+			{
+				name: "workers_dev=undefined, routes populated",
+				config_workers_dev: undefined,
+				config_preview_urls: false,
+				config_routes: ["https://example.com/*"],
+				expected: {
+					workers_dev: false,
+					preview_urls: false,
+				},
+			},
+			{
+				name: "workers_dev override, routes empty",
+				config_workers_dev: false,
+				config_preview_urls: false,
+				config_routes: [],
+				expected: {
+					workers_dev: false,
+					preview_urls: false,
+				},
+			},
+			{
+				name: "workers_dev override, routes populated",
+				config_workers_dev: true,
+				config_preview_urls: false,
+				config_routes: ["https://example.com/*"],
+				expected: {
+					workers_dev: true,
+					preview_urls: false,
+				},
+			},
+			// preview_urls
+			{
+				name: "preview_urls=undefined, workers_dev=default=true",
+				config_workers_dev: undefined,
+				config_preview_urls: undefined,
+				config_routes: [],
+				expected: {
+					workers_dev: true,
+					preview_urls: undefined,
+				},
+			},
+			{
+				name: "preview_urls=undefined, workers_dev=default=false",
+				config_workers_dev: undefined,
+				config_preview_urls: undefined,
+				config_routes: ["https://example.com/*"],
+				expected: {
+					workers_dev: false,
+					preview_urls: undefined,
+				},
+			},
+			{
+				name: "preview_urls=undefined, workers_dev=explicit=true",
+				config_workers_dev: true,
+				config_preview_urls: undefined,
+				config_routes: ["https://example.com/*"],
+				expected: {
+					workers_dev: true,
+					preview_urls: undefined,
+				},
+			},
+			{
+				name: "preview_urls override",
+				config_workers_dev: true,
+				config_preview_urls: false,
+				config_routes: ["https://example.com/*"],
+				expected: {
+					workers_dev: true,
+					preview_urls: false,
+				},
+			},
+		];
+		it.each(tests)(
+			"$name",
+			async ({
+				config_workers_dev,
+				config_preview_urls,
+				config_routes,
+				expected,
+			}) => {
+				const result = getSubdomainValues(
+					config_workers_dev,
+					config_preview_urls,
+					config_routes
+				);
+				expect(result).toEqual(expected);
+			}
+		);
+	});
+
 	describe("workers_dev setting", () => {
 		beforeEach(() => {
 			vi.useFakeTimers();
@@ -5773,6 +6359,45 @@ addEventListener('fetch', event => {});`
 
 		afterEach(() => {
 			vi.useRealTimers();
+		});
+
+		it("should include Cloudflare-Workers-Script-Api-Date header", async () => {
+			writeWranglerConfig();
+			writeWorkerSource();
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false });
+			mockSubDomainRequest();
+			msw.use(
+				http.post(
+					`*/accounts/:accountId/workers/scripts/:scriptName/subdomain`,
+					async ({ request, params }) => {
+						expect(params.accountId).toEqual("some-account-id");
+						expect(params.scriptName).toEqual("test-name");
+						expect(
+							request.headers.get("Cloudflare-Workers-Script-Api-Date")
+						).toEqual("2025-08-01");
+						return HttpResponse.json(
+							createFetchResult({ enabled: true, previews_enabled: false })
+						);
+					},
+					{ once: true }
+				)
+			);
+
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
 		});
 
 		it("should deploy to a workers.dev domain if workers_dev is undefined", async () => {
@@ -5786,7 +6411,34 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should deploy successfully if the /subdomain POST request is flaky", async () => {
+			writeWranglerConfig();
+			writeWorkerSource();
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false });
+			mockSubDomainRequest();
+			mockUpdateWorkerSubdomain({ enabled: true, flakeCount: 1 });
+
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -5809,7 +6461,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -5831,7 +6486,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -5849,12 +6507,15 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest();
 			mockGetWorkerSubdomain({ enabled: true, previews_enabled: false });
 			mockSubDomainRequest();
-			mockUpdateWorkerSubdomain({ enabled: true, previews_enabled: true });
+			mockUpdateWorkerSubdomain({ enabled: true });
 
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -5878,7 +6539,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -5900,7 +6564,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				No deploy targets for test-name (TIMINGS)
@@ -5922,7 +6589,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				No deploy targets for test-name (TIMINGS)
@@ -5938,12 +6608,15 @@ addEventListener('fetch', event => {});`
 			writeWorkerSource();
 			mockUploadWorkerRequest();
 			mockGetWorkerSubdomain({ enabled: false, previews_enabled: false });
-			mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+			mockUpdateWorkerSubdomain({ enabled: false });
 
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				No deploy targets for test-name (TIMINGS)
@@ -5965,7 +6638,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				No deploy targets for test-name (TIMINGS)
@@ -5993,7 +6669,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				No deploy targets for test-name (dev) (TIMINGS)
@@ -6021,7 +6700,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				No deploy targets for test-name (dev) (TIMINGS)
@@ -6050,7 +6732,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				Deployed test-name (dev) triggers (TIMINGS)
@@ -6081,7 +6766,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				Deployed test-name (dev) triggers (TIMINGS)
@@ -6112,7 +6800,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				Deployed test-name (dev) triggers (TIMINGS)
@@ -6146,7 +6837,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index --env dev --legacy-env false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				Deployed test-name (dev) triggers (TIMINGS)
@@ -6181,7 +6875,10 @@ addEventListener('fetch', event => {});`
 			);
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (dev) (TIMINGS)
 				Deployed test-name (dev) triggers (TIMINGS)
@@ -6238,7 +6935,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -6259,7 +6959,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy ./index");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -6333,12 +7036,15 @@ addEventListener('fetch', event => {});`
 			mockGetWorkerSubdomain({ enabled: false });
 			// no set-subdomain call
 			mockGetZones("example.com", [{ id: "example-id" }]);
-			mockGetWorkerRoutes("example-id");
+			mockGetZoneWorkerRoutes("example-id");
 			mockPublishRoutesRequest({ routes: ["http://example.com/*"] });
 			await runWrangler("deploy index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -6359,23 +7065,29 @@ addEventListener('fetch', event => {});`
 				},
 			});
 			writeWorkerSource();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockGetZones("production.example.com", [{ id: "example-id" }]);
-			mockGetWorkerRoutes("example-id");
+			mockGetZoneWorkerRoutes("example-id");
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6396,23 +7108,29 @@ addEventListener('fetch', event => {});`
 			});
 			writeWorkerSource();
 			mockSubDomainRequest();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockGetZones("production.example.com", [{ id: "example-id" }]);
-			mockGetWorkerRoutes("example-id");
+			mockGetZoneWorkerRoutes("example-id");
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6423,7 +7141,7 @@ addEventListener('fetch', event => {});`
 			expect(std.warn).toMatchInlineSnapshot(`""`);
 		});
 
-		it("can deploy to both workers.dev and routes if both defined ", async () => {
+		it("can deploy to both workers.dev and routes if both defined", async () => {
 			writeWranglerConfig({
 				workers_dev: true,
 				routes: ["http://example.com/*"],
@@ -6433,6 +7151,7 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest();
 			mockGetWorkerSubdomain({
 				enabled: false,
+				previews_enabled: true,
 			});
 			mockUpdateWorkerSubdomain({
 				enabled: true,
@@ -6443,7 +7162,10 @@ addEventListener('fetch', event => {});`
 			await runWrangler("deploy index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -6466,26 +7188,33 @@ addEventListener('fetch', event => {});`
 			});
 			writeWorkerSource();
 			mockSubDomainRequest();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
+				previews_enabled: true,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockUpdateWorkerSubdomain({
 				enabled: true,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6508,26 +7237,33 @@ addEventListener('fetch', event => {});`
 			});
 			writeWorkerSource();
 			mockSubDomainRequest();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
+				previews_enabled: true,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockUpdateWorkerSubdomain({
 				enabled: true,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6550,23 +7286,29 @@ addEventListener('fetch', event => {});`
 			});
 			writeWorkerSource();
 			mockSubDomainRequest();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockGetZones("production.example.com", [{ id: "example-id" }]);
-			mockGetWorkerRoutes("example-id");
+			mockGetZoneWorkerRoutes("example-id");
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6588,23 +7330,29 @@ addEventListener('fetch', event => {});`
 			});
 			writeWorkerSource();
 			mockSubDomainRequest();
-			mockUploadWorkerRequest({ env: "production", legacyEnv: true });
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
 			mockGetWorkerSubdomain({
 				enabled: false,
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			mockGetZones("production.example.com", [{ id: "example-id" }]);
-			mockGetWorkerRoutes("example-id");
+			mockGetZoneWorkerRoutes("example-id");
 			mockPublishRoutesRequest({
 				routes: ["http://production.example.com/*"],
 				env: "production",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 			await runWrangler("deploy index.js --env production");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name-production (TIMINGS)
 				Deployed test-name-production triggers (TIMINGS)
@@ -6613,6 +7361,231 @@ addEventListener('fetch', event => {});`
 			`);
 			expect(std.err).toMatchInlineSnapshot(`""`);
 			expect(std.warn).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should warn the user if workers_dev default is different from remote", async () => {
+			writeWranglerConfig({}); // Default workers_dev should be true, since there's no routes.
+			writeWorkerSource();
+			mockSubDomainRequest();
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false, previews_enabled: true });
+			mockUpdateWorkerSubdomain({ enabled: true });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mBecause 'workers_dev' is not in your Wrangler file, it will be enabled for this deployment by default.[0m
+
+				  To override this setting, you can disable workers.dev by explicitly setting 'workers_dev = false'
+				  in your Wrangler file.
+
+				"
+			`);
+		});
+
+		it("should warn the user if preview_urls default is different from remote", async () => {
+			writeWranglerConfig({}); // Default preview_urls should be same as workers_dev (i.e. true).
+			writeWorkerSource();
+			mockSubDomainRequest();
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: true, previews_enabled: false });
+			mockUpdateWorkerSubdomain({ enabled: true });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mBecause your 'workers.dev' route is enabled and your 'preview_urls' setting is not in your Wrangler file, Preview URLs will be enabled for this deployment by default.[0m
+
+				  To override this setting, you can disable Preview URLs by explicitly setting 'preview_urls =
+				  false' in your Wrangler file.
+
+				"
+			`);
+		});
+	});
+
+	describe("workers_dev mixed state warnings", () => {
+		beforeEach(() => {
+			vi.stubEnv("WRANGLER_DISABLE_SUBDOMAIN_MIXED_STATE_CHECK", "false");
+		});
+
+		afterEach(() => {
+			vi.unstubAllEnvs();
+		});
+
+		it("should not warn when config is the same as remote", async () => {
+			writeWranglerConfig({
+				workers_dev: false,
+				preview_urls: true,
+			});
+			writeWorkerSource();
+			mockSubDomainRequest("test-sub-domain", true, false);
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false, previews_enabled: true });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				No deploy targets for test-name (TIMINGS)
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should not warn when workers_dev=false,preview_urls=false", async () => {
+			writeWranglerConfig({
+				workers_dev: false,
+				preview_urls: false,
+			});
+			writeWorkerSource();
+			mockSubDomainRequest("test-sub-domain", true, false);
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: true, previews_enabled: true });
+			mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: false });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				No deploy targets for test-name (TIMINGS)
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should not warn when workers_dev=true,preview_urls=true", async () => {
+			writeWranglerConfig({
+				workers_dev: true,
+				preview_urls: true,
+			});
+			writeWorkerSource();
+			mockSubDomainRequest("test-sub-domain", true, false);
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false, previews_enabled: false });
+			mockUpdateWorkerSubdomain({ enabled: true, previews_enabled: true });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`""`);
+		});
+
+		it("should warn when workers_dev=false,preview_urls=true", async () => {
+			writeWranglerConfig({
+				workers_dev: false,
+				preview_urls: true,
+			});
+			writeWorkerSource();
+			mockSubDomainRequest("test-sub-domain", true, false);
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: true, previews_enabled: true });
+			mockUpdateWorkerSubdomain({ enabled: false, previews_enabled: true });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				No deploy targets for test-name (TIMINGS)
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mYou are disabling the 'workers.dev' subdomain for this Worker, but Preview URLs are still enabled.[0m
+
+				  Preview URLs will automatically generate a unique, shareable link for each new version which will
+				  be accessible at:
+				    [4mhttps://<VERSION_PREFIX>-test-name.test-sub-domain.workers.dev[0m
+
+				  To prevent this Worker from being unintentionally public, you may want to disable the Preview URLs
+				  as well by setting \`preview_urls = false\` in your Wrangler config file.
+
+				"
+			`);
+		});
+
+		it("should warn when workers_dev=true,preview_urls=false", async () => {
+			writeWranglerConfig({
+				workers_dev: true,
+				preview_urls: false,
+			});
+			writeWorkerSource();
+			mockSubDomainRequest("test-sub-domain", true, false);
+			mockUploadWorkerRequest();
+			mockGetWorkerSubdomain({ enabled: false, previews_enabled: false });
+			mockUpdateWorkerSubdomain({ enabled: true, previews_enabled: false });
+			await runWrangler("deploy ./index");
+
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`""`);
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mYou are enabling the 'workers.dev' subdomain for this Worker, but Preview URLs are still disabled.[0m
+
+				  Preview URLs will automatically generate a unique, shareable link for each new version which will
+				  be accessible at:
+				    [4mhttps://<VERSION_PREFIX>-test-name.test-sub-domain.workers.dev[0m
+
+				  You may want to enable the Preview URLs as well by setting \`preview_urls = true\` in your Wrangler
+				  config file.
+
+				"
+			`);
 		});
 	});
 
@@ -6755,7 +7728,10 @@ addEventListener('fetch', event => {});`
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"[custom build] Running: node -e \\"4+4; require('fs').writeFileSync('index.js', 'export default { fetch(){ return new Response(123) } }')\\"
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				[custom build] Running: node -e \\"4+4; require('fs').writeFileSync('index.js', 'export default { fetch(){ return new Response(123) } }')\\"
 				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
@@ -6782,7 +7758,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"[custom build] Running: echo \\"export default { fetch(){ return new Response(123) } }\\" > index.js
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					[custom build] Running: echo \\"export default { fetch(){ return new Response(123) } }\\" > index.js
 					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
@@ -6809,7 +7788,10 @@ addEventListener('fetch', event => {});`
 				The \`main\` property in your wrangler.toml file should point to the file generated by the custom build.]
 			`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"[custom build] Running: node -e \\"4+4;\\"
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				[custom build] Running: node -e \\"4+4;\\"
 				"
 			`);
 			expect(std.err).toMatchInlineSnapshot(`
@@ -6848,7 +7830,10 @@ addEventListener('fetch', event => {});`
 				\`\`\`]
 			`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"[custom build] Running: node -e \\"4+4;\\"
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				[custom build] Running: node -e \\"4+4;\\"
 				"
 			`);
 			expect(std.err).toMatchInlineSnapshot(`
@@ -6891,7 +7876,10 @@ addEventListener('fetch', event => {});`
 			mockSubDomainRequest();
 			await runWrangler("deploy index.js --minify");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -6925,14 +7913,17 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest({
 				env: "testEnv",
 				expectedType: "esm",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 				expectedEntry: `fetch(){return new Response("hello Cpt Picard")`,
 			});
 
 			mockSubDomainRequest();
 			await runWrangler("deploy -e testEnv index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (testEnv) (TIMINGS)
 				Deployed test-name (testEnv) triggers (TIMINGS)
@@ -6970,7 +7961,7 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest({
 				env: "testEnv",
 				expectedType: "esm",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 				expectedEntry: (str) => {
 					expect(str).toMatch(underscoreUnderscoreNameRegex);
 				},
@@ -7010,7 +8001,7 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest({
 				env: "testEnv",
 				expectedType: "esm",
-				legacyEnv: false,
+				useServiceEnvironments: true,
 				expectedEntry: (str) => {
 					expect(str).not.toMatch(underscoreUnderscoreNameRegex);
 				},
@@ -7036,7 +8027,10 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest();
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                       Resource
@@ -7090,7 +8084,10 @@ addEventListener('fetch', event => {});`
 			mockUploadWorkerRequest();
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                               Resource
@@ -7137,7 +8134,10 @@ addEventListener('fetch', event => {});`
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                 Resource
@@ -7193,7 +8193,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                 Resource
@@ -7241,7 +8244,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                 Resource
@@ -7278,7 +8284,7 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				mockServiceScriptData({}); // no scripts at all
 				mockUploadWorkerRequest({
-					legacyEnv: false,
+					useServiceEnvironments: true,
 					expectedMigrations: {
 						new_tag: "v2",
 						steps: [
@@ -7291,7 +8297,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js --legacy-env false");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7307,8 +8316,8 @@ addEventListener('fetch', event => {});`
 				expect(std.warn).toMatchInlineSnapshot(`
 					"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					"
 				`);
@@ -7344,7 +8353,7 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				mockServiceScriptData({ env: "xyz" }); // no scripts at all
 				mockUploadWorkerRequest({
-					legacyEnv: false,
+					useServiceEnvironments: true,
 					env: "xyz",
 					expectedMigrations: {
 						new_tag: "v2",
@@ -7358,7 +8367,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js --legacy-env false --env xyz");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7374,8 +8386,8 @@ addEventListener('fetch', event => {});`
 				expect(std.warn).toMatchInlineSnapshot(`
 					"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					"
 				`);
@@ -7403,7 +8415,7 @@ addEventListener('fetch', event => {});`
 					script: { id: "test-name", migration_tag: "v2" },
 				});
 				mockUploadWorkerRequest({
-					legacyEnv: false,
+					useServiceEnvironments: true,
 					expectedMigrations: {
 						new_tag: "v2",
 						steps: [
@@ -7424,7 +8436,10 @@ addEventListener('fetch', event => {});`
 					  "debug": "",
 					  "err": "",
 					  "info": "",
-					  "out": "Total Upload: xx KiB / gzip: xx KiB
+					  "out": "
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7437,8 +8452,8 @@ addEventListener('fetch', event => {});`
 					Current Version ID: Galaxy-Class",
 					  "warn": "[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					",
 					}
@@ -7478,7 +8493,7 @@ addEventListener('fetch', event => {});`
 					env: "xyz",
 				});
 				mockUploadWorkerRequest({
-					legacyEnv: false,
+					useServiceEnvironments: true,
 					env: "xyz",
 					expectedMigrations: {
 						old_tag: "v1",
@@ -7498,7 +8513,10 @@ addEventListener('fetch', event => {});`
 					  "debug": "",
 					  "err": "",
 					  "info": "",
-					  "out": "Total Upload: xx KiB / gzip: xx KiB
+					  "out": "
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7511,8 +8529,8 @@ addEventListener('fetch', event => {});`
 					Current Version ID: Galaxy-Class",
 					  "warn": "[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
-					    - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in
-					  the future. DO NOT USE IN PRODUCTION.
+					    - Service environments are deprecated, and will be removed in the future. DO NOT USE IN
+					  PRODUCTION.
 
 					",
 					}
@@ -7558,7 +8576,10 @@ addEventListener('fetch', event => {});`
 					"deploy index.js --dispatch-namespace test-namespace"
 				);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7611,7 +8632,10 @@ addEventListener('fetch', event => {});`
 					"deploy index.js --dispatch-namespace test-namespace"
 				);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                 Resource
@@ -7645,7 +8669,10 @@ addEventListener('fetch', event => {});`
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker is sending Tail events to the following Workers:
 				- listener
@@ -7672,7 +8699,10 @@ addEventListener('fetch', event => {});`
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -7898,7 +8928,10 @@ addEventListener('fetch', event => {});`
 
 			await expect(runWrangler("deploy index.js")).resolves.toBeUndefined();
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                                                                      Resource
@@ -8030,7 +9063,12 @@ addEventListener('fetch', event => {});`
 				  - Bindings must have unique names, so that they can all be referenced in the worker.
 				    Please change your bindings to have unique names.]
 			`);
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mProcessing wrangler.toml configuration:[0m
 
@@ -8139,7 +9177,12 @@ addEventListener('fetch', event => {});`
 				  - Bindings must have unique names, so that they can all be referenced in the worker.
 				    Please change your bindings to have unique names.]
 			`);
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mProcessing wrangler.toml configuration:[0m
 
@@ -8291,7 +9334,12 @@ addEventListener('fetch', event => {});`
 				  - Bindings must have unique names, so that they can all be referenced in the worker.
 				    Please change your bindings to have unique names.]
 			`);
-			expect(std.out).toMatchInlineSnapshot(`""`);
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				"
+			`);
 			expect(std.err).toMatchInlineSnapshot(`
 				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mProcessing wrangler.toml configuration:[0m
 
@@ -8340,7 +9388,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                   Resource
@@ -8370,7 +9421,12 @@ addEventListener('fetch', event => {});`
 				).rejects.toThrowErrorMatchingInlineSnapshot(
 					`[Error: You cannot configure [wasm_modules] with an ES module worker. Instead, import the .wasm module directly in your code]`
 				);
-				expect(std.out).toMatchInlineSnapshot(`""`);
+				expect(std.out).toMatchInlineSnapshot(`
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					"
+				`);
 				expect(std.err).toMatchInlineSnapshot(`
 			          "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mYou cannot configure [wasm_modules] with an ES module worker. Instead, import the .wasm module directly in your code[0m
 
@@ -8411,7 +9467,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js --config ./path/to/wrangler.toml");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                                   Resource
@@ -8451,7 +9510,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -8488,7 +9550,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                       Resource
@@ -8518,7 +9583,12 @@ addEventListener('fetch', event => {});`
 				).rejects.toThrowErrorMatchingInlineSnapshot(
 					`[Error: You cannot configure [text_blobs] with an ES module worker. Instead, import the file directly in your code, and optionally configure \`[rules]\` in your wrangler.toml file]`
 				);
-				expect(std.out).toMatchInlineSnapshot(`""`);
+				expect(std.out).toMatchInlineSnapshot(`
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					"
+				`);
 				expect(std.err).toMatchInlineSnapshot(`
 					"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mYou cannot configure [text_blobs] with an ES module worker. Instead, import the file directly in your code, and optionally configure \`[rules]\` in your wrangler.toml file[0m
 
@@ -8563,7 +9633,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js --config ./path/to/wrangler.toml");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                                       Resource
@@ -8604,7 +9677,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                      Resource
@@ -8634,7 +9710,12 @@ addEventListener('fetch', event => {});`
 				).rejects.toThrowErrorMatchingInlineSnapshot(
 					`[Error: You cannot configure [data_blobs] with an ES module worker. Instead, import the file directly in your code, and optionally configure \`[rules]\` in your wrangler.toml file]`
 				);
-				expect(std.out).toMatchInlineSnapshot(`""`);
+				expect(std.out).toMatchInlineSnapshot(`
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					"
+				`);
 				expect(std.err).toMatchInlineSnapshot(`
 					"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mYou cannot configure [data_blobs] with an ES module worker. Instead, import the file directly in your code, and optionally configure \`[rules]\` in your wrangler.toml file[0m
 
@@ -8679,7 +9760,10 @@ addEventListener('fetch', event => {});`
 				mockSubDomainRequest();
 				await runWrangler("deploy index.js --config ./path/to/wrangler.toml");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                                      Resource
@@ -8720,7 +9804,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                      Resource
@@ -8748,7 +9835,10 @@ addEventListener('fetch', event => {});`
 					  "debug": "",
 					  "err": "",
 					  "info": "",
-					  "out": "Total Upload: xx KiB / gzip: xx KiB
+					  "out": "
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                     Resource
@@ -8780,7 +9870,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                   Resource
@@ -8831,7 +9924,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                      Resource
@@ -8906,7 +10002,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                            Resource
@@ -8955,7 +10054,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                            Resource
@@ -8999,7 +10101,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                                                                  Resource
@@ -9047,7 +10152,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                            Resource
@@ -9103,7 +10211,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js --outdir tmp --dry-run");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Your Worker has access to the following bindings:
 					Binding                                            Resource
 					env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
@@ -9161,7 +10272,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js --outdir tmp --dry-run");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Your Worker has access to the following bindings:
 					Binding                                            Resource
 					env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
@@ -9229,7 +10343,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                    Resource
@@ -9271,7 +10388,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                              Resource
@@ -9311,7 +10431,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                    Resource
@@ -9344,7 +10467,10 @@ addEventListener('fetch', event => {});`
 
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                    Resource
@@ -9383,7 +10509,10 @@ addEventListener('fetch', event => {});`
 				});
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding            Resource
@@ -9442,7 +10571,10 @@ addEventListener('fetch', event => {});`
 				});
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                       Resource
@@ -9494,7 +10626,10 @@ addEventListener('fetch', event => {});`
 				});
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Your Worker has access to the following bindings:
 					Binding                                       Resource
@@ -9539,7 +10674,10 @@ addEventListener('fetch', event => {});`
 					});
 					await runWrangler("deploy index.js");
 					expect(std.out).toMatchInlineSnapshot(`
-						"Total Upload: xx KiB / gzip: xx KiB
+						"
+						 ⛅️ wrangler x.x.x
+						──────────────────
+						Total Upload: xx KiB / gzip: xx KiB
 						Worker Startup Time: 100 ms
 						Your Worker has access to the following bindings:
 						Binding                               Resource
@@ -9581,7 +10719,10 @@ addEventListener('fetch', event => {});`
 
 					await runWrangler("deploy index.js");
 					expect(std.out).toMatchInlineSnapshot(`
-						"Total Upload: xx KiB / gzip: xx KiB
+						"
+						 ⛅️ wrangler x.x.x
+						──────────────────
+						Total Upload: xx KiB / gzip: xx KiB
 						Worker Startup Time: 100 ms
 						Your Worker has access to the following bindings:
 						Binding                            Resource
@@ -9629,7 +10770,10 @@ addEventListener('fetch', event => {});`
 
 					await runWrangler("deploy index.js");
 					expect(std.out).toMatchInlineSnapshot(`
-						"Total Upload: xx KiB / gzip: xx KiB
+						"
+						 ⛅️ wrangler x.x.x
+						──────────────────
+						Total Upload: xx KiB / gzip: xx KiB
 						Worker Startup Time: 100 ms
 						Your Worker has access to the following bindings:
 						Binding                          Resource
@@ -9673,7 +10817,10 @@ addEventListener('fetch', event => {});`
 
 					await runWrangler("deploy index.js");
 					expect(std.out).toMatchInlineSnapshot(`
-						"Total Upload: xx KiB / gzip: xx KiB
+						"
+						 ⛅️ wrangler x.x.x
+						──────────────────
+						Total Upload: xx KiB / gzip: xx KiB
 						Worker Startup Time: 100 ms
 						Uploaded test-name (TIMINGS)
 						Deployed test-name triggers (TIMINGS)
@@ -9777,7 +10924,10 @@ addEventListener('fetch', event => {});`
 
 					await runWrangler("deploy index.js");
 					expect(std.out).toMatchInlineSnapshot(`
-						"Total Upload: xx KiB / gzip: xx KiB
+						"
+						 ⛅️ wrangler x.x.x
+						──────────────────
+						Total Upload: xx KiB / gzip: xx KiB
 						Worker Startup Time: 100 ms
 						Uploaded test-name (TIMINGS)
 						Deployed test-name triggers (TIMINGS)
@@ -9822,7 +10972,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -9853,7 +11006,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -9890,7 +11046,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -9991,7 +11150,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10022,7 +11184,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10054,7 +11219,10 @@ addEventListener('fetch', event => {});`
 				});
 				await runWrangler("deploy index.js");
 				expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Total Upload: xx KiB / gzip: xx KiB
 					Worker Startup Time: 100 ms
 					Uploaded test-name (TIMINGS)
 					Deployed test-name triggers (TIMINGS)
@@ -10197,7 +11365,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10228,7 +11399,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10261,7 +11435,10 @@ addEventListener('fetch', event => {});`
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10292,7 +11469,10 @@ addEventListener('fetch', event => {});`
 				"deploy index.js --compatibility-date 2022-03-17 --name test-name"
 			);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10336,7 +11516,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10388,7 +11571,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10414,7 +11600,10 @@ addEventListener('fetch', event => {});`
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10471,7 +11660,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10496,7 +11688,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10586,7 +11781,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -10678,7 +11876,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                       Resource
@@ -10720,7 +11921,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Your Worker has access to the following bindings:
 				Binding                   Resource
 				env.NAME (SomeClass)      Durable Object
@@ -10897,7 +12101,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				No bindings found.
 				--dry-run: exiting now.",
 				  "warn": "",
@@ -10930,7 +12137,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				No bindings found.
 				--dry-run: exiting now.",
 				  "warn": "",
@@ -10984,7 +12194,10 @@ export default{
 				  "debug": "",
 				  "err": "",
 				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11047,11 +12260,7 @@ export default{
 			expect(std).toMatchInlineSnapshot(`
 				Object {
 				  "debug": "",
-				  "err": "",
-				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
-
-				[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/test-name/versions) failed.[0m
+				  "err": "[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/test-name/versions) failed.[0m
 
 				  Worker Startup Timed out. This could be due to script exceeding size limits or expensive code in
 				  the global scope. [code: 11337]
@@ -11059,6 +12268,12 @@ export default{
 				  If you think this is a bug, please open an issue at:
 				  [4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose[0m
 
+				",
+				  "info": "",
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				",
 				  "warn": "",
 				}
@@ -11135,9 +12350,6 @@ export default{
 				  If these are unnecessary, consider removing them
 
 
-				",
-				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
 
 				[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/test-name/versions) failed.[0m
 
@@ -11146,6 +12358,12 @@ export default{
 				  If you think this is a bug, please open an issue at:
 				  [4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose[0m
 
+				",
+				  "info": "",
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				",
 				  "warn": "",
 				}
@@ -11210,9 +12428,6 @@ export default{
 				  .wrangler/tmp/startup-profile-<HASH>/worker.cpuprofile - load it into the Chrome DevTools profiler
 				  (or directly in VSCode) to view a flamegraph.
 
-				",
-				  "info": "",
-				  "out": "Total Upload: xx KiB / gzip: xx KiB
 
 				[31mX [41;31m[[41;97mERROR[41;31m][0m [1mA request to the Cloudflare API (/accounts/some-account-id/workers/scripts/test-name/versions) failed.[0m
 
@@ -11221,6 +12436,12 @@ export default{
 				  If you think this is a bug, please open an issue at:
 				  [4mhttps://github.com/cloudflare/workers-sdk/issues/new/choose[0m
 
+				",
+				  "info": "",
+				  "out": "
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				",
 				  "warn": "",
 				}
@@ -11388,7 +12609,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                     Resource
@@ -11431,7 +12655,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                    Resource
@@ -11487,7 +12714,10 @@ export default{
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11540,7 +12770,10 @@ export default{
 			});
 			await runWrangler(`deploy index.js --name ${expectedScriptName}`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded command-line-arg-script-name (TIMINGS)
 				Deployed command-line-arg-script-name triggers (TIMINGS)
@@ -11600,7 +12833,10 @@ export default{
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11665,7 +12901,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11717,7 +12956,10 @@ export default{
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11777,7 +13019,10 @@ export default{
 			);
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11837,7 +13082,10 @@ export default{
 			});
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11898,7 +13146,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -11959,7 +13210,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12173,7 +13427,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding               Resource
@@ -12206,7 +13463,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                 Resource
@@ -12239,7 +13499,10 @@ export default{
 
 			await runWrangler("deploy");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12252,6 +13515,7 @@ export default{
 			writeWranglerConfig({
 				main: "src/index.py",
 				compatibility_flags: ["python_workers"],
+				// python_modules.exclude is set to `**/*.pyc` by default
 			});
 
 			// Create main Python file
@@ -12271,6 +13535,16 @@ export default{
 				"# Python vendor module 2\nprint('hello')"
 			);
 
+			await fs.promises.writeFile(
+				"python_modules/test.pyc",
+				"this shouldn't be deployed"
+			);
+			await fs.promises.mkdir("python_modules/other", { recursive: true });
+			await fs.promises.writeFile(
+				"python_modules/other/test.pyc",
+				"this shouldn't be deployed"
+			);
+
 			// Create a regular Python module
 			await fs.promises.writeFile(
 				"src/helper.py",
@@ -12280,19 +13554,29 @@ export default{
 			const expectedModules = {
 				"index.py": mainPython,
 				"helper.py": "# Helper module\ndef helper(): pass",
+				[`python_modules${path.sep}module1.so`]: "binary content for module 1",
+				[`python_modules${path.sep}module2.py`]:
+					"# Python vendor module 2\nprint('hello')",
 			};
 
 			mockSubDomainRequest();
 			mockUploadWorkerRequest({
 				expectedMainModule: "index.py",
 				expectedModules,
+				excludedModules: [
+					`python_modules${path.sep}test.pyc`,
+					`python_modules${path.sep}other${path.sep}test.pyc`,
+				],
 			});
 
 			await runWrangler("deploy");
 
 			// Check that the table output shows vendor modules aggregated correctly
 			expect(std.out).toMatchInlineSnapshot(`
-				"┌─┬─┬─┐
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				┌─┬─┬─┐
 				│ Name │ Type │ Size │
 				├─┼─┼─┤
 				│ helper.py │ python │ xx KiB │
@@ -12327,7 +13611,10 @@ export default{
 
 			await runWrangler("deploy index.py");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12361,11 +13648,104 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                                Resource
 				env.HYPERDRIVE (343cd4f1d58c42fbb5bd082592fd7143)      Hyperdrive Config
+
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+		});
+	});
+
+	describe("vpc_services", () => {
+		it("should upload VPC services bindings", async () => {
+			writeWranglerConfig({
+				vpc_services: [
+					{
+						binding: "VPC_SERVICE",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+				],
+			});
+			await fs.promises.writeFile("index.js", `export default {};`);
+			mockSubDomainRequest();
+			mockUploadWorkerRequest({
+				expectedBindings: [
+					{
+						type: "vpc_service",
+						name: "VPC_SERVICE",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+				],
+			});
+
+			await runWrangler("deploy index.js");
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Your Worker has access to the following bindings:
+				Binding                                                     Resource
+				env.VPC_SERVICE (0199295b-b3ac-7760-8246-bca40877b3e9)      VPC Service
+
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+		});
+
+		it("should upload multiple VPC services bindings", async () => {
+			writeWranglerConfig({
+				vpc_services: [
+					{
+						binding: "VPC_API",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+					{
+						binding: "VPC_DATABASE",
+						service_id: "0299295b-b3ac-7760-8246-bca40877b3e0",
+					},
+				],
+			});
+			await fs.promises.writeFile("index.js", `export default {};`);
+			mockSubDomainRequest();
+			mockUploadWorkerRequest({
+				expectedBindings: [
+					{
+						type: "vpc_service",
+						name: "VPC_API",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+					{
+						type: "vpc_service",
+						name: "VPC_DATABASE",
+						service_id: "0299295b-b3ac-7760-8246-bca40877b3e0",
+					},
+				],
+			});
+
+			await runWrangler("deploy index.js");
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Your Worker has access to the following bindings:
+				Binding                                                      Resource
+				env.VPC_API (0199295b-b3ac-7760-8246-bca40877b3e9)           VPC Service
+				env.VPC_DATABASE (0299295b-b3ac-7760-8246-bca40877b3e0)      VPC Service
 
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12394,7 +13774,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                  Resource
@@ -12432,7 +13815,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                            Resource
@@ -12472,7 +13858,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                Resource
@@ -12501,7 +13890,10 @@ export default{
 			await runWrangler("deploy index.js --keep-vars");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12525,7 +13917,10 @@ export default{
 			await runWrangler("deploy index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12551,7 +13946,10 @@ export default{
 			await runWrangler("deploy index.js");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12610,7 +14008,10 @@ export default{
 				"deploy --dispatch-namespace test-dispatch-namespace index.js"
 			);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				  Dispatch Namespace: test-dispatch-namespace
@@ -12638,7 +14039,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12655,6 +14059,8 @@ export default{
 					logs: {
 						enabled: true,
 						head_sampling_rate: 0.3,
+						destinations: ["cloudflare", "foo"],
+						persist: false,
 						invocation_logs: false,
 					},
 				},
@@ -12668,6 +14074,8 @@ export default{
 					logs: {
 						enabled: true,
 						head_sampling_rate: 0.3,
+						destinations: ["cloudflare", "foo"],
+						persist: false,
 						invocation_logs: false,
 					},
 				},
@@ -12675,7 +14083,52 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
+				Worker Startup Time: 100 ms
+				Uploaded test-name (TIMINGS)
+				Deployed test-name triggers (TIMINGS)
+				  https://test-name.test-sub-domain.workers.dev
+				Current Version ID: Galaxy-Class"
+			`);
+		});
+
+		it("should allow uploading workers with nested observability logs setting", async () => {
+			writeWranglerConfig({
+				observability: {
+					enabled: true,
+					head_sampling_rate: 0.5,
+					traces: {
+						enabled: true,
+						head_sampling_rate: 0.3,
+						destinations: ["cloudflare", "foo"],
+						persist: false,
+					},
+				},
+			});
+			await fs.promises.writeFile("index.js", `export default {};`);
+			mockSubDomainRequest();
+			mockUploadWorkerRequest({
+				expectedObservability: {
+					enabled: true,
+					head_sampling_rate: 0.5,
+					traces: {
+						enabled: true,
+						head_sampling_rate: 0.3,
+						destinations: ["cloudflare", "foo"],
+						persist: false,
+					},
+				},
+			});
+
+			await runWrangler("deploy index.js");
+			expect(std.out).toMatchInlineSnapshot(`
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12698,7 +14151,10 @@ export default{
 
 			await runWrangler("deploy index.js");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Uploaded test-name (TIMINGS)
 				Deployed test-name triggers (TIMINGS)
@@ -12761,7 +14217,10 @@ export default{
 
 			expect(std.warn).toMatchInlineSnapshot(`""`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                        Resource
@@ -12823,7 +14282,10 @@ export default{
 			await runWrangler("deploy");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Total Upload: xx KiB / gzip: xx KiB
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Total Upload: xx KiB / gzip: xx KiB
 				Worker Startup Time: 100 ms
 				Your Worker has access to the following bindings:
 				Binding                                                    Resource
@@ -12904,6 +14366,449 @@ export default{
 		});
 	});
 
+	describe("Service and environment tagging", () => {
+		beforeEach(() => {
+			msw.resetHandlers();
+
+			mockLastDeploymentRequest();
+			mockDeploymentsListRequest();
+			msw.use(...mswListNewDeploymentsLatestFull);
+
+			mockSubDomainRequest();
+			mockGetSettings();
+			writeWorkerSource();
+			setIsTTY(false);
+		});
+
+		test("has environments, no existing tags, top-level env", async () => {
+			mockGetScriptWithTags(null);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["cf:service=test-name"]);
+		});
+
+		test("has environments, no existing tags, named env", async () => {
+			mockGetScriptWithTags(null);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("has environments, missing tags, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag"]);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag", "cf:service=test-name"]);
+		});
+
+		test("has environments, missing tags, named env", async () => {
+			mockGetScriptWithTags(["some-tag"]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("has environments, missing environment tag, named env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=test-name"]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("has environments, stale service tag, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=some-other-service"]);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag", "cf:service=test-name"]);
+		});
+
+		test("has environments, stale service tag, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=production",
+			]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("has environments, stale environment tag, top-level env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=some-other-env",
+			]);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag", "cf:service=test-name"]);
+		});
+
+		test("has environments, stale environment tag, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=some-other-env",
+			]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("has environments, has expected tags, top-level env", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=test-name"]);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag", "cf:service=test-name"]);
+		});
+
+		test("has environments, has expected tags, named env", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+		});
+
+		test("no environments", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=some-other-env",
+			]);
+			mockUploadWorkerRequest();
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag"]);
+		});
+
+		test("no top-level name", async () => {
+			mockGetScriptWithTags(["some-tag", "cf:service=undefined"]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: undefined,
+				main: "./index.js",
+				env: {
+					production: {
+						name: "test-name-production",
+					},
+				},
+			});
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy --env production");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", ["some-tag"]);
+
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mNo top-level \`name\` has been defined in Wrangler configuration. Add a top-level \`name\` to group this Worker together with its sibling environments in the Cloudflare dashboard.[0m
+
+				"
+			`);
+		});
+
+		test("displays warning when error updating tags", async () => {
+			mockGetScriptWithTags([
+				"some-tag",
+				"cf:service=some-other-service",
+				"cf:environment=some-other-env",
+			]);
+			mockUploadWorkerRequest({
+				env: "production",
+				useServiceEnvironments: false,
+			});
+
+			writeWranglerConfig({
+				name: "test-name",
+				main: "./index.js",
+				env: {
+					production: {},
+				},
+			});
+
+			msw.use(
+				http.patch(
+					`*/accounts/:accountId/workers/scripts/:scriptName/script-settings`,
+					() => HttpResponse.error()
+				)
+			);
+
+			await runWrangler("deploy --env production");
+
+			expect(std.warn).toMatchInlineSnapshot(`
+				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mCould not apply service and environment tags. This Worker will not appear grouped together with its sibling environments in the Cloudflare dashboard.[0m
+
+				"
+			`);
+		});
+
+		test("environments with redirected config", async ({ expect }) => {
+			mockGetScriptWithTags(["some-tag"]);
+			mockUploadWorkerRequest({
+				expectedScriptName: "test-name-production",
+			});
+
+			writeWranglerConfig(
+				{
+					name: "test-name",
+					main: "./index.js",
+					env: {
+						production: {
+							name: "test-name-production",
+						},
+					},
+				},
+				"./wrangler.toml"
+			);
+
+			writeRedirectedWranglerConfig(
+				{
+					name: "test-name-production",
+					main: "../index.js",
+					userConfigPath: "./wrangler.toml",
+					topLevelName: "test-name",
+					targetEnvironment: "production",
+					definedEnvironments: ["production"],
+				},
+				"./dist/wrangler.json"
+			);
+
+			const patchScriptSettings = mockPatchScriptSettings();
+
+			await runWrangler("deploy");
+
+			await expect(
+				patchScriptSettings.requests[0].json()
+			).resolves.toHaveProperty("tags", [
+				"some-tag",
+				"cf:service=test-name",
+				"cf:environment=production",
+			]);
+
+			expect(std.info).toMatchInlineSnapshot(`
+				"Using redirected Wrangler configuration.
+				 - Configuration being used: \\"dist/wrangler.json\\"
+				 - Original user's configuration: \\"wrangler.toml\\"
+				 - Deploy configuration file: \\".wrangler/deploy/config.json\\""
+			`);
+		});
+	});
+
 	describe("multi-env warning", () => {
 		it("should warn if the wrangler config contains environments but none was specified in the command", async () => {
 			writeWorkerSource();
@@ -12941,7 +14846,7 @@ export default{
 			mockSubDomainRequest();
 			mockUploadWorkerRequest({
 				env: "test",
-				legacyEnv: true,
+				useServiceEnvironments: false,
 			});
 
 			await runWrangler("deploy -e test");
@@ -12963,6 +14868,34 @@ export default{
 		});
 	});
 
+	function normalizeLogWithConfigDiff(log: string): string {
+		// If the path is long the log could be wrapped so we need to remove the potential wrapping
+		let normalizedLog = log.replace(/"main":\s*"/, '"main": "');
+
+		if (process.platform === "win32") {
+			// On windows the snapshot paths incorrectly use double slashes, such as:
+			//  `\"main\": \"C://Users//RUNNER~1//AppData//Local//Temp//wrangler-testse63LuJ//index.js\",
+			// so in the `main` field we replace all possible occurrences of `//` with just `\\`
+			// (so that the path normalization of `normalizeString` can appropriately work)
+			normalizedLog = normalizedLog.replace(
+				/"main": "(.*?)"/,
+				(_, mainPath: string) => `"main": "${mainPath.replaceAll("//", "\\")}"`
+			);
+		}
+
+		normalizedLog = normalizeString(normalizedLog);
+
+		// Let's remove the various extra characters for colors to get a more clear output
+		normalizedLog = normalizedLog
+			.replaceAll("", "X")
+			.replaceAll(/X\[\d+(?:;\d+)?m/g, "");
+
+		// Let's also normalize Windows newlines
+		normalizedLog = normalizedLog.replaceAll("\r\n", "\n");
+
+		return normalizedLog;
+	}
+
 	describe("config remote differences", () => {
 		it("should present a diff warning to the user when there are differences between the local config (json/jsonc) and the dash config", async () => {
 			writeWorkerSource();
@@ -12971,6 +14904,8 @@ export default{
 				{
 					compatibility_date: "2024-04-24",
 					main: "./index.js",
+					workers_dev: true,
+					preview_urls: true,
 					vars: {
 						MY_VAR: 123,
 					},
@@ -12981,13 +14916,16 @@ export default{
 				"./wrangler.json"
 			);
 			mockSubDomainRequest();
-			mockUploadWorkerRequest();
+			mockUploadWorkerRequest({ wranglerConfigPath: "./wrangler.json" });
 			mockGetServiceBindings("test-name", [
 				{ name: "MY_VAR", text: "abc", type: "plain_text" },
 			]);
 			mockGetServiceRoutes("test-name", []);
 			mockGetServiceCustomDomainRecords([]);
-			mockGetServiceSubDomainData("test-name", { enabled: true });
+			mockGetServiceSubDomainData("test-name", {
+				enabled: true,
+				previews_enabled: true,
+			});
 			mockGetServiceSchedules("test-name", { schedules: [] });
 			mockGetServiceMetadata("test-name", {
 				created_on: "2025-08-07T09:34:47.846308Z",
@@ -13009,16 +14947,15 @@ export default{
 			await runWrangler("deploy --x-remote-diff-check");
 
 			expect(normalizeLogWithConfigDiff(std.warn)).toMatchInlineSnapshot(`
-				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mYour local configuration differs from the remote configuration of your Worker set via the Cloudflare Dashboard:[0m
+				"▲ [WARNING] The local configuration being used (generated from your local configuration file) differs from the remote configuration of your Worker set via the Cloudflare Dashboard:
 
-				      \\"name\\": \\"test-name\\",
-				      \\"main\\": \\"./index.js\\",
-				      \\"vars\\": {
-				  -     \\"MY_VAR\\": \\"abc\\"
-				  +     \\"MY_VAR\\": 123
-				      },
-				      \\"observability\\": {
-				        \\"enabled\\": true
+				   {
+				     vars: {
+				  -    MY_VAR: \\"abc\\"
+				  +    MY_VAR: 123
+				     }
+				   }
+
 
 				  Deploying the Worker will override the remote configuration with your local one.
 
@@ -13033,6 +14970,8 @@ export default{
 				{
 					compatibility_date: "2024-04-24",
 					main: "./index.js",
+					workers_dev: true,
+					preview_urls: true,
 					vars: {
 						MY_VAR: "this is a toml file",
 					},
@@ -13049,7 +14988,10 @@ export default{
 			]);
 			mockGetServiceRoutes("test-name", []);
 			mockGetServiceCustomDomainRecords([]);
-			mockGetServiceSubDomainData("test-name", { enabled: true });
+			mockGetServiceSubDomainData("test-name", {
+				enabled: true,
+				previews_enabled: true,
+			});
 			mockGetServiceSchedules("test-name", { schedules: [] });
 			mockGetServiceMetadata("test-name", {
 				created_on: "2025-08-07T09:34:47.846308Z",
@@ -13074,43 +15016,115 @@ export default{
 			//       to be able to show toml content/diffs, that combined with the fact that json(c) config files are the
 			//       recommended ones moving forward makes this small shortcoming of the config diffing acceptable
 			expect(normalizeLogWithConfigDiff(std.warn)).toMatchInlineSnapshot(`
-				"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mYour local configuration differs from the remote configuration of your Worker set via the Cloudflare Dashboard:[0m
+				"▲ [WARNING] The local configuration being used (generated from your local configuration file) differs from the remote configuration of your Worker set via the Cloudflare Dashboard:
 
-				      \\"name\\": \\"test-name\\",
-				      \\"main\\": \\"./index.js\\",
-				      \\"vars\\": {
-				  -     \\"MY_VAR\\": \\"abc\\"
-				  +     \\"MY_VAR\\": \\"this is a toml file\\"
-				      },
-				      \\"observability\\": {
-				        \\"enabled\\": true
+				   {
+				     vars: {
+				  -    MY_VAR: \\"abc\\"
+				  +    MY_VAR: \\"this is a toml file\\"
+				     }
+				   }
+
 
 				  Deploying the Worker will override the remote configuration with your local one.
 
 				"
 			`);
 		});
+	});
 
-		function normalizeLogWithConfigDiff(log: string): string {
-			// If the path is long the log could be wrapped so we need to remove the potential wrapping
-			let normalizedLog = log.replace(/"main":\s*"/, '"main": "');
+	describe("with strict mode enabled", () => {
+		it("should error if there are remote config difference (with --x-remote-diff-check) in non-interactive mode", async () => {
+			setIsTTY(false);
 
-			if (process.platform === "win32") {
-				// On windows the snapshot paths incorrectly use double slashes, such as:
-				//  `\"main\": \"C://Users//RUNNER~1//AppData//Local//Temp//wrangler-testse63LuJ//index.js\",
-				// so in the `main` field we replace all possible occurrences of `//` with just `\\`
-				// (so that the path normalization of `normalizeString` can appropriately work)
-				normalizedLog = normalizedLog.replace(
-					/"main": "(.*?)"/,
-					(_, mainPath: string) =>
-						`"main": "${mainPath.replaceAll("//", "\\")}"`
-				);
-			}
+			writeWorkerSource();
+			mockGetServiceByName("test-name", "production", "dash");
+			writeWranglerConfig(
+				{
+					compatibility_date: "2024-04-24",
+					main: "./index.js",
+					workers_dev: true,
+					preview_urls: true,
+				},
+				"./wrangler.json"
+			);
+			mockSubDomainRequest();
+			mockUploadWorkerRequest({ wranglerConfigPath: "./wrangler.json" });
+			mockGetServiceBindings("test-name", []);
+			mockGetServiceRoutes("test-name", []);
+			mockGetServiceCustomDomainRecords([]);
+			mockGetServiceSubDomainData("test-name", {
+				enabled: true,
+				previews_enabled: true,
+			});
+			mockGetServiceSchedules("test-name", { schedules: [] });
+			mockGetServiceMetadata("test-name", {
+				created_on: "2025-08-07T09:34:47.846308Z",
+				modified_on: "2025-08-08T10:48:12.688997Z",
+				script: {
+					created_on: "2025-08-07T09:34:47.846308Z",
+					modified_on: "2025-08-08T10:48:12.688997Z",
+					id: "silent-firefly-dbe3",
+					observability: { enabled: true, head_sampling_rate: 1 },
+					compatibility_date: "2024-04-24",
+				},
+			} as unknown as ServiceMetadataRes["default_environment"]);
 
-			normalizedLog = normalizeString(normalizedLog);
+			await runWrangler("deploy --x-remote-diff-check --strict");
 
-			return normalizedLog;
-		}
+			expect(normalizeLogWithConfigDiff(std.warn)).toMatchInlineSnapshot(`
+				"▲ [WARNING] The local configuration being used (generated from your local configuration file) differs from the remote configuration of your Worker set via the Cloudflare Dashboard:
+
+				   {
+				     observability: {
+				  -    enabled: true
+				  +    enabled: false
+				     }
+				   }
+
+
+				  Deploying the Worker will override the remote configuration with your local one.
+
+				"
+			`);
+
+			expect(std.err).toMatchInlineSnapshot(`
+				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mAborting the deployment operation because of conflicts. To override and deploy anyway remove the \`--strict\` flag[0m
+
+				"
+			`);
+			// note: the test and the wrangler run share the same process, and we expect the deploy command (which fails)
+			//       to set a non-zero exit code
+			expect(process.exitCode).not.toBe(0);
+		});
+
+		it("should error when worker was last deployed from api", async () => {
+			setIsTTY(false);
+
+			msw.use(...mswSuccessDeploymentScriptAPI);
+			writeWranglerConfig();
+			writeWorkerSource();
+			mockSubDomainRequest();
+			mockUploadWorkerRequest();
+
+			await runWrangler("deploy ./index --strict");
+
+			expect(std.warn).toMatchInlineSnapshot(`
+			"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mYou are about to publish a Workers Service that was last updated via the script API.[0m
+
+			  Edits that have been made via the script API will be overridden by your local code and config.
+
+			"
+			`);
+			expect(std.err).toMatchInlineSnapshot(`
+				"[31mX [41;31m[[41;97mERROR[41;31m][0m [1mAborting the deployment operation because of conflicts. To override and deploy anyway remove the \`--strict\` flag[0m
+
+				"
+			`);
+			// note: the test and the wrangler run share the same process, and we expect the deploy command (which fails)
+			//       to set a non-zero exit code
+			expect(process.exitCode).not.toBe(0);
+		});
 	});
 });
 
@@ -13138,14 +15152,16 @@ function mockLastDeploymentRequest() {
 function mockPublishSchedulesRequest({
 	crons = [],
 	env = undefined,
-	legacyEnv = false,
+	useServiceEnvironments = true,
 }: {
 	crons: Config["triggers"]["crons"];
 	env?: string | undefined;
-	legacyEnv?: boolean | undefined;
+	useServiceEnvironments?: boolean | undefined;
 }) {
-	const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-	const environment = env && !legacyEnv ? "/environments/:envName" : "";
+	const servicesOrScripts =
+		env && useServiceEnvironments ? "services" : "scripts";
+	const environment =
+		env && useServiceEnvironments ? "/environments/:envName" : "";
 
 	msw.use(
 		http.put(
@@ -13153,9 +15169,9 @@ function mockPublishSchedulesRequest({
 			async ({ request, params }) => {
 				expect(params.accountId).toEqual("some-account-id");
 				expect(params.scriptName).toEqual(
-					legacyEnv && env ? `test-name-${env}` : "test-name"
+					!useServiceEnvironments && env ? `test-name-${env}` : "test-name"
 				);
-				if (!legacyEnv) {
+				if (useServiceEnvironments) {
 					expect(params.envName).toEqual(env);
 				}
 				const body = (await request.json()) as [{ cron: string }];
@@ -13170,14 +15186,16 @@ function mockPublishSchedulesRequest({
 function mockPublishRoutesRequest({
 	routes = [],
 	env = undefined,
-	legacyEnv = false,
+	useServiceEnvironments = true,
 }: {
 	routes: Config["routes"];
 	env?: string | undefined;
-	legacyEnv?: boolean | undefined;
+	useServiceEnvironments?: boolean | undefined;
 }) {
-	const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-	const environment = env && !legacyEnv ? "/environments/:envName" : "";
+	const servicesOrScripts =
+		env && useServiceEnvironments ? "services" : "scripts";
+	const environment =
+		env && useServiceEnvironments ? "/environments/:envName" : "";
 
 	msw.use(
 		http.put(
@@ -13185,9 +15203,9 @@ function mockPublishRoutesRequest({
 			async ({ request, params }) => {
 				expect(params.accountId).toEqual("some-account-id");
 				expect(params.scriptName).toEqual(
-					legacyEnv && env ? `test-name-${env}` : "test-name"
+					!useServiceEnvironments && env ? `test-name-${env}` : "test-name"
 				);
-				if (!legacyEnv) {
+				if (useServiceEnvironments) {
 					expect(params.envName).toEqual(env);
 				}
 				const body = await request.json();
@@ -13205,13 +15223,15 @@ function mockPublishRoutesRequest({
 
 function mockUnauthorizedPublishRoutesRequest({
 	env = undefined,
-	legacyEnv = false,
+	useServiceEnvironments = true,
 }: {
 	env?: string | undefined;
-	legacyEnv?: boolean | undefined;
+	useServiceEnvironments?: boolean | undefined;
 } = {}) {
-	const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-	const environment = env && !legacyEnv ? "/environments/:envName" : "";
+	const servicesOrScripts =
+		env && useServiceEnvironments ? "services" : "scripts";
+	const environment =
+		env && useServiceEnvironments ? "/environments/:envName" : "";
 
 	msw.use(
 		http.put(
@@ -13225,51 +15245,6 @@ function mockUnauthorizedPublishRoutesRequest({
 			},
 			{ once: true }
 		)
-	);
-}
-
-function mockGetZones(
-	domain: string,
-	zones: { id: string }[] = [],
-	accountId = "some-account-id"
-) {
-	msw.use(
-		http.get("*/zones", ({ request }) => {
-			const url = new URL(request.url);
-
-			expect([...url.searchParams.entries()]).toEqual([
-				["name", domain],
-				["account.id", accountId],
-			]);
-
-			return HttpResponse.json(
-				{
-					success: true,
-					errors: [],
-					messages: [],
-					result: zones,
-				},
-				{ status: 200 }
-			);
-		})
-	);
-}
-
-function mockGetWorkerRoutes(zoneId: string) {
-	msw.use(
-		http.get("*/zones/:zoneId/workers/routes", ({ params }) => {
-			expect(params.zoneId).toEqual(zoneId);
-
-			return HttpResponse.json(
-				{
-					success: true,
-					errors: [],
-					messages: [],
-					result: [],
-				},
-				{ status: 200 }
-			);
-		})
 	);
 }
 
@@ -13310,24 +15285,26 @@ function mockCustomDomainsChangesetRequest({
 	originConflicts = [],
 	dnsRecordConflicts = [],
 	env = undefined,
-	legacyEnv = false,
+	useServiceEnvironments = true,
 }: {
 	originConflicts?: Array<CustomDomain>;
 	dnsRecordConflicts?: Array<CustomDomain>;
 	env?: string | undefined;
-	legacyEnv?: boolean | undefined;
+	useServiceEnvironments?: boolean | undefined;
 }) {
-	const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-	const environment = env && !legacyEnv ? "/environments/:envName" : "";
+	const servicesOrScripts =
+		env && useServiceEnvironments ? "services" : "scripts";
+	const environment =
+		env && useServiceEnvironments ? "/environments/:envName" : "";
 	msw.use(
 		http.post<{ accountId: string; scriptName: string; envName: string }>(
 			`*/accounts/:accountId/workers/${servicesOrScripts}/:scriptName${environment}/domains/changeset`,
 			async ({ request, params }) => {
 				expect(params.accountId).toEqual("some-account-id");
 				expect(params.scriptName).toEqual(
-					legacyEnv && env ? `test-name-${env}` : "test-name"
+					!useServiceEnvironments && env ? `test-name-${env}` : "test-name"
 				);
-				if (!legacyEnv) {
+				if (useServiceEnvironments) {
 					expect(params.envName).toEqual(env);
 				}
 
@@ -13368,7 +15345,7 @@ function mockPublishCustomDomainsRequest({
 	publishFlags,
 	domains = [],
 	env = undefined,
-	legacyEnv = false,
+	useServiceEnvironments = true,
 }: {
 	publishFlags: {
 		override_scope: boolean;
@@ -13379,10 +15356,12 @@ function mockPublishCustomDomainsRequest({
 		{ hostname: string } & ({ zone_id?: string } | { zone_name?: string })
 	>;
 	env?: string | undefined;
-	legacyEnv?: boolean | undefined;
+	useServiceEnvironments?: boolean | undefined;
 }) {
-	const servicesOrScripts = env && !legacyEnv ? "services" : "scripts";
-	const environment = env && !legacyEnv ? "/environments/:envName" : "";
+	const servicesOrScripts =
+		env && useServiceEnvironments ? "services" : "scripts";
+	const environment =
+		env && useServiceEnvironments ? "/environments/:envName" : "";
 
 	msw.use(
 		http.put(
@@ -13390,9 +15369,9 @@ function mockPublishCustomDomainsRequest({
 			async ({ request, params }) => {
 				expect(params.accountId).toEqual("some-account-id");
 				expect(params.scriptName).toEqual(
-					legacyEnv && env ? `test-name-${env}` : "test-name"
+					!useServiceEnvironments && env ? `test-name-${env}` : "test-name"
 				);
-				if (!legacyEnv) {
+				if (useServiceEnvironments) {
 					expect(params.envName).toEqual(env);
 				}
 				const body = await request.json();
@@ -13492,7 +15471,12 @@ function mockDeleteUnusedAssetsRequest(
 	);
 }
 
-type DurableScriptInfo = { id: string; migration_tag?: string; tag?: string };
+type DurableScriptInfo = {
+	id: string;
+	migration_tag?: string;
+	tag?: string;
+	tags?: string[] | null;
+};
 
 function mockServiceScriptData(options: {
 	script?: DurableScriptInfo;
@@ -13686,6 +15670,39 @@ function mockGetServiceByName(
 	);
 	return requests;
 }
+
+function mockGetScriptWithTags(tags: string[] | null) {
+	msw.use(
+		http.get(
+			"*/accounts/:accountId/workers/services/:scriptName",
+			() => {
+				return HttpResponse.json({
+					success: true,
+					errors: [],
+					messages: [],
+					result: {
+						default_environment: {
+							environment: "production",
+							script: {
+								tags,
+							},
+						},
+					},
+				});
+			},
+			{ once: true }
+		)
+	);
+}
+
+const mockPatchScriptSettings = captureRequestsFrom(
+	http.patch(
+		`*/accounts/:accountId/workers/scripts/:scriptName/script-settings`,
+		async ({ request }) => {
+			return HttpResponse.json(createFetchResult(await request.clone().json()));
+		}
+	)
+);
 
 function mockPutQueueConsumerById(
 	expectedQueueId: string,
@@ -13925,6 +15942,7 @@ function mockGetServiceSubDomainData(
 	serviceName: string,
 	data: {
 		enabled: boolean;
+		previews_enabled: boolean;
 	}
 ) {
 	msw.use(

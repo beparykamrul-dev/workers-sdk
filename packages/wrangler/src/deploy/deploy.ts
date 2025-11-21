@@ -9,11 +9,7 @@ import { Response } from "undici";
 import { syncAssets } from "../assets";
 import { fetchListResult, fetchResult } from "../cfetch";
 import { buildContainer, deployContainers } from "../cloudchamber/deploy";
-import {
-	configFileName,
-	formatConfigSnippet,
-	parseRawConfigFile,
-} from "../config";
+import { configFileName, formatConfigSnippet } from "../config";
 import { getNormalizedContainerOptions } from "../containers/config";
 import { getBindings, provisionBindings } from "../deployment-bundle/bindings";
 import { bundleWorker } from "../deployment-bundle/bundle";
@@ -30,9 +26,14 @@ import { loadSourceMaps } from "../deployment-bundle/source-maps";
 import { confirm } from "../dialogs";
 import { getMigrationsToUpload } from "../durable";
 import { getDockerPath } from "../environment-variables/misc-variables";
+import {
+	applyServiceAndEnvironmentTags,
+	tagsAreEqual,
+	warnOnErrorUpdatingServiceAndEnvironmentTags,
+} from "../environments";
 import { UserError } from "../errors";
 import { getFlag } from "../experimental-flags";
-import { downloadWorkerConfig } from "../init";
+import { isNonInteractiveOrCI } from "../is-interactive";
 import { logger } from "../logger";
 import { getMetricsUsageHeaders } from "../metrics";
 import { isNavigatorDefined } from "../navigator-user-agent";
@@ -52,6 +53,7 @@ import {
 } from "../sourcemap";
 import triggersDeploy from "../triggers/deploy";
 import { formatCompatibilityDate } from "../utils/compatibility-date";
+import { downloadWorkerConfig } from "../utils/download-worker-config";
 import { helpIfErrorIsSizeOrScriptStartup } from "../utils/friendly-validator-errors";
 import { printBindings } from "../utils/print-bindings";
 import { retryOnAPIFailure } from "../utils/retry";
@@ -63,7 +65,7 @@ import { confirmLatestDeploymentOverwrite } from "../versions/deploy";
 import { getZoneForRoute } from "../zones";
 import { getRemoteConfigDiff } from "./config-diffs";
 import type { AssetsOptions } from "../assets";
-import type { Config, RawConfig } from "../config";
+import type { Config } from "../config";
 import type {
 	CustomDomainRoute,
 	Route,
@@ -100,7 +102,8 @@ type Props = {
 	triggers: string[] | undefined;
 	routes: string[] | undefined;
 	domains: string[] | undefined;
-	legacyEnv: boolean | undefined;
+	/** Deprecated service environments.*/
+	useServiceEnvironments: boolean | undefined;
 	jsxFactory: string | undefined;
 	jsxFragment: string | undefined;
 	tsconfig: string | undefined;
@@ -119,6 +122,7 @@ type Props = {
 	experimentalAutoCreate: boolean;
 	metafile: string | boolean | undefined;
 	containersRollout: "immediate" | "gradual" | undefined;
+	strict: boolean | undefined;
 };
 
 export type RouteObject = ZoneIdRoute | ZoneNameRoute | CustomDomainRoute;
@@ -356,12 +360,23 @@ export default async function deploy(props: Props): Promise<{
 	workerTag: string | null;
 	targets?: string[];
 }> {
+	const deployConfirm = getDeployConfirmFunction(props.strict);
+
 	// TODO: warn if git/hg has uncommitted changes
 	const { config, accountId, name, entry } = props;
 	let workerTag: string | null = null;
 	let versionId: string | null = null;
+	let tags: string[] = []; // arbitrary metadata tags, not to be confused with script tag or annotations
 
 	let workerExists: boolean = true;
+
+	const domainRoutes = (props.domains || []).map((domain) => ({
+		pattern: domain,
+		custom_domain: true,
+	}));
+	const routes =
+		props.routes ?? config.routes ?? (config.route ? [config.route] : []) ?? [];
+	const allDeploymentRoutes = [...routes, ...domainRoutes];
 
 	if (!props.dispatchNamespace && accountId) {
 		try {
@@ -370,6 +385,7 @@ export default async function deploy(props: Props): Promise<{
 					environment: string;
 					script: {
 						tag: string;
+						tags: string[] | null;
 						last_deployed_from: "dash" | "wrangler" | "api";
 					};
 				};
@@ -378,29 +394,23 @@ export default async function deploy(props: Props): Promise<{
 				default_environment: { script },
 			} = serviceMetaData;
 			workerTag = script.tag;
+			tags = script.tags ?? tags;
 
 			if (script.last_deployed_from === "dash") {
 				let configDiff: ReturnType<typeof getRemoteConfigDiff> | undefined;
 				if (getFlag("DEPLOY_REMOTE_DIFF_CHECK")) {
 					const remoteWorkerConfig = await downloadWorkerConfig(
-						accountId,
 						name,
+						serviceMetaData.default_environment.environment,
 						entry.file,
-						serviceMetaData.default_environment.environment
+						accountId
 					);
 
-					let rawConfig: RawConfig | undefined;
-					if (config.configPath) {
-						try {
-							rawConfig = parseRawConfigFile(config.configPath);
-						} catch {
-							// We were unable to either read the file so the more comprehensive diffing just won't kick in
-							// (but a warning with a confirmation prompt will still be shown to the user)
-						}
-						if (rawConfig) {
-							configDiff = getRemoteConfigDiff(remoteWorkerConfig, rawConfig);
-						}
-					}
+					configDiff = getRemoteConfigDiff(remoteWorkerConfig, {
+						...config,
+						// We also want to include all the routes used for deployment
+						routes: allDeploymentRoutes,
+					});
 				}
 
 				if (configDiff) {
@@ -408,11 +418,11 @@ export default async function deploy(props: Props): Promise<{
 					// just using the local config (and override the remote one) should be totally fine
 					if (!configDiff.nonDestructive) {
 						logger.warn(
-							"Your local configuration differs from the remote configuration of your Worker set via the Cloudflare Dashboard:" +
+							"The local configuration being used (generated from your local configuration file) differs from the remote configuration of your Worker set via the Cloudflare Dashboard:" +
 								`\n${configDiff.diff}\n\n` +
 								"Deploying the Worker will override the remote configuration with your local one."
 						);
-						if (!(await confirm("Would you like to continue?"))) {
+						if (!(await deployConfirm("Would you like to continue?"))) {
 							return { versionId, workerTag };
 						}
 					}
@@ -420,7 +430,7 @@ export default async function deploy(props: Props): Promise<{
 					logger.warn(
 						`You are about to publish a Workers Service that was last published via the Cloudflare Dashboard.\nEdits that have been made via the dashboard will be overridden by your local code and config.`
 					);
-					if (!(await confirm("Would you like to continue?"))) {
+					if (!(await deployConfirm("Would you like to continue?"))) {
 						return { versionId, workerTag };
 					}
 				}
@@ -428,7 +438,7 @@ export default async function deploy(props: Props): Promise<{
 				logger.warn(
 					`You are about to publish a Workers Service that was last updated via the script API.\nEdits that have been made via the script API will be overridden by your local code and config.`
 				);
-				if (!(await confirm("Would you like to continue?"))) {
+				if (!(await deployConfirm("Would you like to continue?"))) {
 					return { versionId, workerTag };
 				}
 			}
@@ -462,14 +472,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 		);
 	}
 
-	const domainRoutes = (props.domains || []).map((domain) => ({
-		pattern: domain,
-		custom_domain: true,
-	}));
-	const routes =
-		props.routes ?? config.routes ?? (config.route ? [config.route] : []);
-	const allRoutes = [...routes, ...domainRoutes];
-	validateRoutes(allRoutes, props.assetsOptions);
+	validateRoutes(allDeploymentRoutes, props.assetsOptions);
 
 	const jsxFactory = props.jsxFactory || config.jsx_factory;
 	const jsxFragment = props.jsxFragment || config.jsx_fragment;
@@ -516,18 +519,27 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 	const envName = props.env ?? "production";
 
 	const start = Date.now();
-	const prod = Boolean(props.legacyEnv || !props.env);
-	const notProd = !prod;
-	const workerName = notProd ? `${scriptName} (${envName})` : scriptName;
+	/** Whether to use the deprecated service environments path */
+	const useServiceEnvironments = Boolean(
+		props.useServiceEnvironments && props.env
+	);
+	const workerName = useServiceEnvironments
+		? `${scriptName} (${envName})`
+		: scriptName;
 	const workerUrl = props.dispatchNamespace
 		? `/accounts/${accountId}/workers/dispatch/namespaces/${props.dispatchNamespace}/scripts/${scriptName}`
-		: notProd
+		: useServiceEnvironments
 			? `/accounts/${accountId}/workers/services/${scriptName}/environments/${envName}`
 			: `/accounts/${accountId}/workers/scripts/${scriptName}`;
 
 	const { format } = props.entry;
 
-	if (!props.dispatchNamespace && prod && accountId && scriptName) {
+	if (
+		!props.dispatchNamespace &&
+		!useServiceEnvironments &&
+		accountId &&
+		scriptName
+	) {
 		const yes = await confirmLatestDeploymentOverwrite(
 			config,
 			accountId,
@@ -611,7 +623,12 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 			bundleType,
 			...bundle
 		} = props.noBundle
-			? await noBundleWorker(props.entry, props.rules, props.outDir)
+			? await noBundleWorker(
+					props.entry,
+					props.rules,
+					props.outDir,
+					config.python_modules.exclude
+				)
 			: await bundleWorker(
 					props.entry,
 					typeof destination === "string" ? destination : destination.path,
@@ -679,7 +696,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 			? await getMigrationsToUpload(scriptName, {
 					accountId,
 					config,
-					legacyEnv: props.legacyEnv,
+					useServiceEnvironments: props.useServiceEnvironments,
 					env: props.env,
 					dispatchNamespace: props.dispatchNamespace,
 				})
@@ -704,7 +721,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 			// have added the env name on to the script name. However, we must
 			// include it in the kv namespace name regardless (since there's no
 			// concept of service environments for kv namespaces yet).
-			scriptName + (!props.legacyEnv && props.env ? `-${props.env}` : ""),
+			scriptName + (useServiceEnvironments ? `-${props.env}` : ""),
 			props.legacyAssetPaths,
 			false,
 			props.dryRun,
@@ -820,7 +837,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 		const canUseNewVersionsDeploymentsApi =
 			workerExists &&
 			props.dispatchNamespace === undefined &&
-			prod &&
+			!useServiceEnvironments &&
 			format === "modules" &&
 			migrations === undefined &&
 			!config.first_party_worker &&
@@ -857,7 +874,7 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 				}
 			}
 
-			workerBundle = createWorkerUploadForm(worker);
+			workerBundle = createWorkerUploadForm(worker, { dryRun: true });
 			printBindings(
 				{ ...withoutStaticAssets, vars: maskedVars },
 				config.tail_consumers,
@@ -917,20 +934,28 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 						undefined
 					);
 
-					// Update tail consumers, logpush, and observability settings
-					await patchNonVersionedScriptSettings(
-						props.config,
-						accountId,
-						scriptName,
-						{
-							tail_consumers: worker.tail_consumers,
-							logpush: worker.logpush,
-							// If the user hasn't specified observability assume that they want it disabled if they have it on.
-							// This is a no-op in the event that they don't have observability enabled, but will remove observability
-							// if it has been removed from their Wrangler configuration file
-							observability: worker.observability ?? { enabled: false },
-						}
-					);
+					// Update service and environment tags when using environments
+					const nextTags = applyServiceAndEnvironmentTags(config, tags);
+
+					try {
+						// Update tail consumers, logpush, and observability settings
+						await patchNonVersionedScriptSettings(
+							props.config,
+							accountId,
+							scriptName,
+							{
+								tail_consumers: worker.tail_consumers,
+								logpush: worker.logpush,
+								// If the user hasn't specified observability assume that they want it disabled if they have it on.
+								// This is a no-op in the event that they don't have observability enabled, but will remove observability
+								// if it has been removed from their Wrangler configuration file
+								observability: worker.observability ?? { enabled: false },
+								tags: nextTags,
+							}
+						);
+					} catch {
+						warnOnErrorUpdatingServiceAndEnvironmentTags();
+					}
 
 					result = {
 						id: null, // fpw - ignore
@@ -964,6 +989,23 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 							})
 						)
 					);
+
+					// Update service and environment tags when using environments
+					const nextTags = applyServiceAndEnvironmentTags(config, tags);
+					if (!tagsAreEqual(tags, nextTags)) {
+						try {
+							await patchNonVersionedScriptSettings(
+								props.config,
+								accountId,
+								scriptName,
+								{
+									tags: nextTags,
+								}
+							);
+						} catch {
+							warnOnErrorUpdatingServiceAndEnvironmentTags();
+						}
+					}
 				}
 
 				if (result.startup_time_ms) {
@@ -1108,7 +1150,8 @@ See https://developers.cloudflare.com/workers/platform/compatibility-dates for m
 	// deploy triggers
 	const targets = await triggersDeploy({
 		...props,
-		routes: allRoutes,
+		firstDeploy: !workerExists,
+		routes: allDeploymentRoutes,
 	});
 
 	logger.log("Current Version ID:", versionId);
@@ -1143,12 +1186,12 @@ export async function publishRoutes(
 	{
 		workerUrl,
 		scriptName,
-		notProd,
+		useServiceEnvironments,
 		accountId,
 	}: {
 		workerUrl: string;
 		scriptName: string;
-		notProd: boolean;
+		useServiceEnvironments: boolean;
 		accountId: string;
 	}
 ): Promise<string[]> {
@@ -1171,7 +1214,7 @@ export async function publishRoutes(
 			// where the user is logged in via an API token that does not have "All Zones".
 			return await publishRoutesFallback(complianceConfig, routes, {
 				scriptName,
-				notProd,
+				useServiceEnvironments,
 				accountId,
 			});
 		} else {
@@ -1190,18 +1233,18 @@ async function publishRoutesFallback(
 	routes: Route[],
 	{
 		scriptName,
-		notProd,
+		useServiceEnvironments,
 		accountId,
-	}: { scriptName: string; notProd: boolean; accountId: string }
+	}: { scriptName: string; useServiceEnvironments: boolean; accountId: string }
 ) {
-	if (notProd) {
+	if (useServiceEnvironments) {
 		throw new UserError(
 			"Service environments combined with an API token that doesn't have 'All Zones' permissions is not supported.\n" +
 				"Either turn off service environments by setting `legacy_env = true`, creating an API token with 'All Zones' permissions, or logging in via OAuth",
 			{ telemetryMessage: true }
 		);
 	}
-	logger.warn(
+	logger.info(
 		"The current authentication token does not have 'All Zones' permissions.\n" +
 			"Falling back to using the zone-based API endpoint to update each route individually.\n" +
 			"Note that there is no access to routes associated with zones that the API token does not have permission for.\n" +
@@ -1405,4 +1448,22 @@ export async function updateQueueConsumers(
 	}
 
 	return updateConsumers;
+}
+
+function getDeployConfirmFunction(
+	strictMode = false
+): (text: string) => Promise<boolean> {
+	const nonInteractive = isNonInteractiveOrCI();
+
+	if (nonInteractive && strictMode) {
+		return async () => {
+			logger.error(
+				"Aborting the deployment operation because of conflicts. To override and deploy anyway remove the `--strict` flag"
+			);
+			process.exitCode = 1;
+			return false;
+		};
+	}
+
+	return confirm;
 }

@@ -6,6 +6,7 @@ import {
 	InstanceType,
 	SchedulingPolicy,
 } from "@cloudflare/containers-shared";
+import { ApplicationAffinityHardwareGeneration } from "@cloudflare/containers-shared/src/client/models/ApplicationAffinityHardwareGeneration";
 import { http, HttpResponse } from "msw";
 import { clearCachedAccount } from "../../cloudchamber/locations";
 import { mockAccountV4 as mockContainersAccount } from "../cloudchamber/utils";
@@ -68,6 +69,25 @@ describe("wrangler deploy with containers", () => {
 		`
 		);
 	});
+	it("should fail early if the account id doesn't match the account id in the image uri", async () => {
+		writeWranglerConfig({
+			...DEFAULT_DURABLE_OBJECTS,
+			containers: [
+				{
+					name: "my-container",
+					class_name: "ExampleDurableObject",
+					image:
+						"registry.cloudflare.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hello:world",
+				},
+			],
+		});
+		await expect(runWrangler("deploy index.js")).rejects
+			.toThrowErrorMatchingInlineSnapshot(`
+			[Error: Image "registry.cloudflare.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/hello:world" does not belong to your account
+			Image appears to belong to account: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			Current account: "some-account-id"]
+		`);
+	});
 	it("should be able to deploy a new container from a dockerfile", async () => {
 		mockGetVersion("Galaxy-Class");
 		setupDockerMocks("my-container", "Galaxy");
@@ -92,7 +112,10 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy index.js");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding                                            Resource
@@ -123,7 +146,7 @@ describe("wrangler deploy with containers", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"registry.cloudflare.com/some-account-id/my-container:Galaxy\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -164,17 +187,20 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy index.js");
 
 		expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
-					Worker Startup Time: 100 ms
-					Your Worker has access to the following bindings:
-					Binding                                            Resource
-					env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
+			Worker Startup Time: 100 ms
+			Your Worker has access to the following bindings:
+			Binding                                            Resource
+			env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
 
-					Uploaded test-name (TIMINGS)
-					Deployed test-name triggers (TIMINGS)
-					  https://test-name.test-sub-domain.workers.dev
-					Current Version ID: Galaxy-Class"
-				`);
+			Uploaded test-name (TIMINGS)
+			Deployed test-name triggers (TIMINGS)
+			  https://test-name.test-sub-domain.workers.dev
+			Current Version ID: Galaxy-Class"
+		`);
 		expect(std.err).toMatchInlineSnapshot(`""`);
 		expect(std.warn).toMatchInlineSnapshot(`""`);
 		expect(cliStd.stdout).toMatchInlineSnapshot(`
@@ -193,7 +219,7 @@ describe("wrangler deploy with containers", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/hello:world\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -247,17 +273,20 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy index.js");
 
 		expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
-					Worker Startup Time: 100 ms
-					Your Worker has access to the following bindings:
-					Binding                                            Resource
-					env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
+			Worker Startup Time: 100 ms
+			Your Worker has access to the following bindings:
+			Binding                                            Resource
+			env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
 
-					Uploaded test-name (TIMINGS)
-					Deployed test-name triggers (TIMINGS)
-					  https://test-name.test-sub-domain.workers.dev
-					Current Version ID: Galaxy-Class"
-				`);
+			Uploaded test-name (TIMINGS)
+			Deployed test-name triggers (TIMINGS)
+			  https://test-name.test-sub-domain.workers.dev
+			Current Version ID: Galaxy-Class"
+		`);
 		expect(std.warn).toMatchInlineSnapshot(`
 			"[33m▲ [43;33m[[43;30mWARNING[43;33m][0m [1mProcessing wrangler.toml configuration:[0m
 
@@ -342,17 +371,20 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy index.js");
 
 		expect(std.out).toMatchInlineSnapshot(`
-					"Total Upload: xx KiB / gzip: xx KiB
-					Worker Startup Time: 100 ms
-					Your Worker has access to the following bindings:
-					Binding                                            Resource
-					env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
+			Worker Startup Time: 100 ms
+			Your Worker has access to the following bindings:
+			Binding                                            Resource
+			env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
 
-					Uploaded test-name (TIMINGS)
-					Deployed test-name triggers (TIMINGS)
-					  https://test-name.test-sub-domain.workers.dev
-					Current Version ID: Galaxy-Class"
-				`);
+			Uploaded test-name (TIMINGS)
+			Deployed test-name triggers (TIMINGS)
+			  https://test-name.test-sub-domain.workers.dev
+			Current Version ID: Galaxy-Class"
+		`);
 		// no deprecation warnings should show up on this run
 		expect(std.warn).toMatchInlineSnapshot(`""`);
 		expect(std.err).toMatchInlineSnapshot(`""`);
@@ -439,7 +471,10 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy --cwd src");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding                                            Resource
@@ -499,7 +534,10 @@ describe("wrangler deploy with containers", () => {
 		await runWrangler("deploy -c nested/wrangler.json");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Worker Startup Time: 100 ms
 			Your Worker has access to the following bindings:
 			Binding                                            Resource
@@ -593,7 +631,7 @@ describe("wrangler deploy with containers", () => {
 			│     [containers.configuration]
 			│ -   image = \\"registry.cloudflare.com/some-account-id/my-container:old\\"
 			│ +   image = \\"registry.cloudflare.com/some-account-id/my-container:Galaxy\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│     [containers.constraints]
 			│
 			│
@@ -734,7 +772,7 @@ describe("wrangler deploy with containers", () => {
 			│     [containers.configuration]
 			│ -   image = \\"registry.cloudflare.com/some-account-id/my-container:old\\"
 			│ +   image = \\"registry.cloudflare.com/some-account-id/my-container:Galaxy\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│     [containers.constraints]
 			│
 			│
@@ -757,7 +795,7 @@ describe("wrangler deploy with containers", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"docker.io/hello:world\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 1
@@ -773,6 +811,7 @@ describe("wrangler deploy with containers", () => {
 			"
 		`);
 	});
+
 	it("skips an existing application if there are no changes", async () => {
 		mockGetVersion("Galaxy-Class");
 		setupDockerMocks("my-container", "Galaxy");
@@ -1070,7 +1109,7 @@ describe("wrangler deploy with containers", () => {
 				├ EDIT my-container
 				│
 				│     image = \\"docker.io/hello:world\\"
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│ + [containers.configuration.observability.logs]
 				│ + enabled = true
 				│     [containers.constraints]
@@ -1113,7 +1152,7 @@ describe("wrangler deploy with containers", () => {
 				├ EDIT my-container
 				│
 				│     image = \\"docker.io/hello:world\\"
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│ + [containers.configuration.observability.logs]
 				│ + enabled = true
 				│     [containers.constraints]
@@ -1168,7 +1207,7 @@ describe("wrangler deploy with containers", () => {
 				│
 				├ EDIT my-container
 				│
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│   [containers.configuration.observability.logs]
 				│ - enabled = true
 				│ + enabled = false
@@ -1224,7 +1263,7 @@ describe("wrangler deploy with containers", () => {
 				│
 				├ EDIT my-container
 				│
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│   [containers.configuration.observability.logs]
 				│ - enabled = true
 				│ + enabled = false
@@ -1276,7 +1315,7 @@ describe("wrangler deploy with containers", () => {
 				│
 				├ EDIT my-container
 				│
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│   [containers.configuration.observability.logs]
 				│ - enabled = true
 				│ + enabled = false
@@ -1333,7 +1372,7 @@ describe("wrangler deploy with containers", () => {
 				│
 				├ EDIT my-container
 				│
-				│     instance_type = \\"dev\\"
+				│     instance_type = \\"lite\\"
 				│   [containers.configuration.observability.logs]
 				│ - enabled = true
 				│ + enabled = false
@@ -1444,7 +1483,7 @@ describe("wrangler deploy with containers", () => {
 					max_instances: 10,
 					class_name: "ExampleDurableObject",
 					image: `${registry}/hello:1.0`,
-					instance_type: "dev",
+					instance_type: "lite",
 					constraints: {
 						tier: 2,
 					},
@@ -1459,7 +1498,7 @@ describe("wrangler deploy with containers", () => {
 			max_instances: 10,
 			configuration: {
 				image: `${registry}/some-account-id/hello:1.0`,
-				instance_type: InstanceType.DEV,
+				instance_type: InstanceType.LITE,
 			},
 		});
 
@@ -1481,7 +1520,7 @@ describe("wrangler deploy with containers", () => {
 			│
 			│     [containers.configuration]
 			│     image = \\"registry.cloudflare.com/some-account-id/hello:1.0\\"
-			│     instance_type = \\"dev\\"
+			│     instance_type = \\"lite\\"
 			│
 			│     [containers.constraints]
 			│     tier = 2
@@ -1497,6 +1536,247 @@ describe("wrangler deploy with containers", () => {
 			"
 		`);
 	});
+
+	describe("affinities", () => {
+		it("may be specified on creation", async () => {
+			mockGetVersion("Galaxy-Class");
+			writeWranglerConfig({
+				...DEFAULT_DURABLE_OBJECTS,
+				containers: [
+					{
+						...DEFAULT_CONTAINER_FROM_REGISTRY,
+						affinities: {
+							hardware_generation: "highest-overall-performance",
+						},
+					},
+				],
+			});
+
+			mockGetApplications([]);
+
+			mockCreateApplication();
+
+			await runWrangler("deploy index.js");
+
+			expect(cliStd.stdout).toMatchInlineSnapshot(`
+				"╭ Deploy a container application deploy changes to your application
+				│
+				│ Container application changes
+				│
+				├ NEW my-container
+				│
+				│   [[containers]]
+				│   name = \\"my-container\\"
+				│   scheduling_policy = \\"default\\"
+				│   instances = 0
+				│   max_instances = 10
+				│   rollout_active_grace_period = 0
+				│
+				│     [containers.configuration]
+				│     image = \\"docker.io/hello:world\\"
+				│     instance_type = \\"lite\\"
+				│
+				│     [containers.constraints]
+				│     tier = 1
+				│
+				│     [containers.affinities]
+				│     hardware_generation = \\"highest-overall-performance\\"
+				│
+				│     [containers.durable_objects]
+				│     namespace_id = \\"1\\"
+				│
+				│
+				│  SUCCESS  Created application my-container (Application ID: undefined)
+				│
+				╰ Applied changes
+
+				"
+			`);
+		});
+
+		it("may be specified on modification", async () => {
+			mockGetVersion("Galaxy-Class");
+			writeWranglerConfig({
+				...DEFAULT_DURABLE_OBJECTS,
+				containers: [
+					{
+						...DEFAULT_CONTAINER_FROM_REGISTRY,
+						affinities: {
+							hardware_generation: "highest-overall-performance",
+						},
+					},
+				],
+			});
+
+			mockGetApplications([
+				{
+					id: "abc",
+					name: "my-container",
+					instances: 0,
+					max_instances: 10,
+					created_at: new Date().toString(),
+					version: 1,
+					account_id: "1",
+					scheduling_policy: SchedulingPolicy.DEFAULT,
+					rollout_active_grace_period: 0,
+					configuration: {
+						image: "docker.io/hello:world",
+						disk: {
+							size: "2GB",
+							size_mb: 2000,
+						},
+						vcpu: 0.0625,
+						memory: "256MB",
+						memory_mib: 256,
+					},
+					constraints: {
+						tier: 1,
+					},
+					durable_objects: {
+						namespace_id: "1",
+					},
+				},
+			]);
+
+			mockModifyApplication({
+				affinities: {
+					hardware_generation:
+						ApplicationAffinityHardwareGeneration.HIGHEST_OVERALL_PERFORMANCE,
+				},
+			});
+			mockCreateApplicationRollout({
+				description: "Progressive update",
+				strategy: "rolling",
+				kind: "full_auto",
+			});
+
+			await runWrangler("deploy index.js");
+
+			expect(cliStd.stdout).toMatchInlineSnapshot(`
+				"╭ Deploy a container application deploy changes to your application
+				│
+				│ Container application changes
+				│
+				├ EDIT my-container
+				│
+				│     [containers.constraints]
+				│     tier = 1
+				│ +   [containers.affinities]
+				│ +   hardware_generation = \\"highest-overall-performance\\"
+				│
+				│
+				│  SUCCESS  Modified application my-container (Application ID: abc)
+				│
+				╰ Applied changes
+
+				"
+			`);
+		});
+	});
+
+	it("should not repush image if it already exists remotely", async () => {
+		mockGetVersion("Galaxy-Class");
+		const containerName = "my-container";
+		const tag = "Galaxy";
+		vi.mocked(spawn).mockReset();
+		vi.mocked(spawn)
+			.mockImplementationOnce(mockDockerInfo())
+			.mockImplementationOnce(
+				mockDockerBuild(containerName, tag, "FROM scratch", process.cwd())
+			)
+			.mockImplementationOnce(
+				mockDockerImageInspectDigestsWithRepoDigest(
+					containerName,
+					tag,
+					"sha256:three"
+				)
+			)
+			.mockImplementationOnce(mockDockerImageInspectSize(containerName, tag))
+			.mockImplementationOnce(mockDockerLogin("mockpassword"))
+			// Mock docker image rm call since we skip the push
+			.mockImplementationOnce(mockDockerImageDelete(containerName, tag));
+		// // Add fallback mocks in case we fall through to push (for debugging)
+		// .mockImplementationOnce(
+		// 	mockDockerTag(containerName, `some-account-id/${containerName}`, tag)
+		// )
+		// .mockImplementationOnce(
+		// 	mockDockerPush(`some-account-id/${containerName}`, tag)
+		// )
+		// .mockImplementationOnce(
+		// 	mockDockerImageDelete(`some-account-id/${containerName}`, tag)
+		// );
+
+		vi.mocked(execFileSync).mockImplementation(
+			(_file: string, args?: readonly string[]) => {
+				if (args && args[0] === "manifest" && args[1] === "inspect") {
+					// Verify the format: registry.cloudflare.com/account-id/image@hash
+					expect(args[3]).toBe(
+						`${getCloudflareContainerRegistry()}/some-account-id/${containerName}@sha256:three`
+					);
+					// Return a manifest that matches the sha, indicating the image exists remotely
+					return JSON.stringify({
+						Descriptor: {
+							digest: "sha256:three",
+						},
+					});
+				}
+				return "";
+			}
+		);
+
+		writeWranglerConfig({
+			...DEFAULT_DURABLE_OBJECTS,
+			containers: [DEFAULT_CONTAINER_FROM_DOCKERFILE],
+		});
+		mockGetApplications([
+			{
+				id: "abc",
+				name: "my-container",
+				instances: 0,
+				max_instances: 10,
+				created_at: new Date().toString(),
+				version: 1,
+				account_id: "1",
+				scheduling_policy: SchedulingPolicy.DEFAULT,
+				rollout_active_grace_period: 0,
+				configuration: {
+					image: `${getCloudflareContainerRegistry()}/some-account-id/my-container:Galaxy`,
+					disk: {
+						size: "2GB",
+						size_mb: 2000,
+					},
+					vcpu: 0.0625,
+					memory: "256MB",
+					memory_mib: 256,
+				},
+				constraints: {
+					tier: 1,
+				},
+				durable_objects: {
+					namespace_id: "1",
+				},
+			},
+		]);
+		fs.writeFileSync("./Dockerfile", "FROM scratch");
+		mockGenerateImageRegistryCredentials();
+
+		await runWrangler("deploy index.js");
+
+		expect(std.out).toContain("Image already exists remotely, skipping push");
+		expect(cliStd.stdout).toMatchInlineSnapshot(`
+			"╭ Deploy a container application deploy changes to your application
+			│
+			│ Container application changes
+			│
+			├ no changes my-container
+			│
+			╰ No changes to be made
+
+			"
+		`);
+		expect(std.err).toMatchInlineSnapshot(`""`);
+		expect(std.warn).toMatchInlineSnapshot(`""`);
+	});
 });
 
 // This is a separate describe block because we intentionally do not mock any
@@ -1508,25 +1788,21 @@ describe("wrangler deploy with containers dry run", () => {
 	const cliStd = mockCLIOutput();
 	beforeEach(() => {
 		clearCachedAccount();
+		expect(process.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
 	});
 
 	afterEach(() => {
 		vi.unstubAllEnvs();
+		vi.mocked(spawn).mockReset();
 	});
 
 	it("builds the image without pushing", async () => {
-		// Reduced mock chain for dry run (no delete, modified push)
+		// Reduced mock chain for dry run (no delete, push)
 		vi.mocked(spawn)
 			.mockImplementationOnce(mockDockerInfo())
 			.mockImplementationOnce(
 				mockDockerBuild("my-container", "worker", "FROM scratch", process.cwd())
-			)
-			.mockImplementationOnce(
-				mockDockerImageInspectDigests("my-container", "worker")
-			)
-			.mockImplementationOnce(mockDockerLogin("mockpassword"))
-			.mockImplementationOnce(mockDockerPush("my-container", "worker"));
-
+			);
 		vi.stubEnv("WRANGLER_DOCKER_BIN", "/usr/bin/docker");
 		fs.writeFileSync("./Dockerfile", "FROM scratch");
 		fs.writeFileSync(
@@ -1540,8 +1816,38 @@ describe("wrangler deploy with containers dry run", () => {
 
 		await runWrangler("deploy --dry-run index.js");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Total Upload: xx KiB / gzip: xx KiB
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Building image my-container:worker
+			Your Worker has access to the following bindings:
+			Binding                                            Resource
+			env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
+
+			--dry-run: exiting now."
+		`);
+		expect(cliStd.stdout).toMatchInlineSnapshot(`""`);
+	});
+
+	it("builds the image without pushing", async () => {
+		// No docker mocks at all
+
+		fs.writeFileSync(
+			"index.js",
+			`export class ExampleDurableObject {}; export default{};`
+		);
+		writeWranglerConfig({
+			...DEFAULT_DURABLE_OBJECTS,
+			containers: [DEFAULT_CONTAINER_FROM_REGISTRY],
+		});
+
+		await runWrangler("deploy --dry-run index.js");
+		expect(std.out).toMatchInlineSnapshot(`
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Total Upload: xx KiB / gzip: xx KiB
 			Your Worker has access to the following bindings:
 			Binding                                            Resource
 			env.EXAMPLE_DO_BINDING (ExampleDurableObject)      Durable Object
@@ -1573,7 +1879,6 @@ function createDockerMockChain(
 		// Skip manifest inspect mock - it's not being called due to empty repoDigests
 		mockDockerTag(containerName, "some-account-id/" + containerName, tag),
 		mockDockerPush("some-account-id/" + containerName, tag),
-		mockDockerImageDelete("some-account-id/" + containerName, tag),
 	];
 
 	return mocks;
@@ -1591,6 +1896,10 @@ function setupDockerMocks(
 		dockerfilePath,
 		buildContext
 	);
+
+	// Clear any existing mock state
+	vi.mocked(spawn).mockReset();
+
 	vi.mocked(spawn)
 		.mockImplementationOnce(mocks[0])
 		.mockImplementationOnce(mocks[1])
@@ -1603,7 +1912,6 @@ function setupDockerMocks(
 	// Default mock for execFileSync to handle docker verification and other calls
 	vi.mocked(execFileSync).mockImplementation(
 		(_file: string, args?: readonly string[]) => {
-			// Handle docker info calls (for verification)
 			if (args && args[0] === "manifest") {
 				return "i promise I am an unsuccessful docker manifest call";
 			}
@@ -1735,8 +2043,6 @@ function mockCreateApplicationRollout(expected?: Record<string, unknown>) {
 	msw.use(
 		http.post("*/applications/:id/rollouts", async ({ request }) => {
 			const json = await request.json();
-			console.dir(json);
-			console.dir(expected);
 			if (expected !== undefined) {
 				expect(json).toMatchObject(expected);
 			}
@@ -1801,8 +2107,9 @@ function mockDockerBuild(
 		expect(cmd).toBe("/usr/bin/docker");
 		expect(args).toEqual([
 			"build",
+			"--load",
 			"-t",
-			`${getCloudflareContainerRegistry()}/${containerName}:${tag}`,
+			`${containerName}:${tag}`,
 			"--platform",
 			"linux/amd64",
 			"--provenance=false",
@@ -1843,9 +2150,9 @@ function mockDockerImageInspectDigests(containerName: string, tag: string) {
 		expect(args).toEqual([
 			"image",
 			"inspect",
-			`${getCloudflareContainerRegistry()}/${containerName}:${tag}`,
+			`${containerName}:${tag}`,
 			"--format",
-			"{{ json .RepoDigests }} {{ .Id }}",
+			"{{ json .RepoDigests }}",
 		]);
 
 		const stdout = new PassThrough();
@@ -1873,13 +2180,54 @@ function mockDockerImageInspectDigests(containerName: string, tag: string) {
 	};
 }
 
+function mockDockerImageInspectDigestsWithRepoDigest(
+	containerName: string,
+	tag: string,
+	imageId: string
+) {
+	return (cmd: string, args: readonly string[]) => {
+		expect(cmd).toBe("/usr/bin/docker");
+		expect(args).toEqual([
+			"image",
+			"inspect",
+			`${containerName}:${tag}`,
+			"--format",
+			"{{ json .RepoDigests }}",
+		]);
+
+		const stdout = new PassThrough();
+		const stderr = new PassThrough();
+
+		const child = {
+			stdout,
+			stderr,
+			on(event: string, cb: (code: number) => void) {
+				if (event === "close") {
+					setImmediate(() => cb(0));
+				}
+				return this;
+			},
+		};
+
+		setImmediate(() => {
+			// Include account-id in the digest to match the managed registry format
+			stdout.emit(
+				"data",
+				`["${getCloudflareContainerRegistry()}/some-account-id/${containerName}@sha256:three"] ${imageId}`
+			);
+		});
+
+		return child as unknown as ChildProcess;
+	};
+}
+
 function mockDockerImageInspectSize(containerName: string, tag: string) {
 	return (cmd: string, args: readonly string[]) => {
 		expect(cmd).toBe("/usr/bin/docker");
 		expect(args).toEqual([
 			"image",
 			"inspect",
-			`${getCloudflareContainerRegistry()}/${containerName}:${tag}`,
+			`${containerName}:${tag}`,
 			"--format",
 			"{{ .Size }} {{ len .RootFS.Layers }}",
 		]);
@@ -1909,11 +2257,7 @@ function mockDockerImageInspectSize(containerName: string, tag: string) {
 function mockDockerImageDelete(containerName: string, tag: string) {
 	return (cmd: string, args: readonly string[]) => {
 		expect(cmd).toBe("/usr/bin/docker");
-		expect(args).toEqual([
-			"image",
-			"rm",
-			`${getCloudflareContainerRegistry()}/${containerName}:${tag}`,
-		]);
+		expect(args).toEqual(["image", "rm", `${containerName}:${tag}`]);
 		return defaultChildProcess();
 	};
 }
@@ -1958,7 +2302,7 @@ function mockDockerTag(from: string, to: string, tag: string) {
 		expect(cmd).toBe("/usr/bin/docker");
 		expect(args).toEqual([
 			"tag",
-			`${getCloudflareContainerRegistry()}/${from}:${tag}`,
+			`${from}:${tag}`,
 			`${getCloudflareContainerRegistry()}/${to}:${tag}`,
 		]);
 		return defaultChildProcess();

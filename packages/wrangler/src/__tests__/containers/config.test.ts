@@ -144,7 +144,7 @@ describe("getNormalizedContainerOptions", () => {
 			scheduling_policy: "default",
 			rollout_step_percentage: [10, 100],
 			rollout_kind: "full_auto",
-			instance_type: "dev",
+			instance_type: "lite",
 			dockerfile: expect.stringMatching(/[/\\]Dockerfile$/),
 			image_build_context: expect.stringMatching(/[/\\][^/\\]*$/),
 			image_vars: undefined,
@@ -188,12 +188,47 @@ describe("getNormalizedContainerOptions", () => {
 			scheduling_policy: "default",
 			rollout_step_percentage: [10, 100],
 			rollout_kind: "full_auto",
-			instance_type: "dev",
+			instance_type: "lite",
 			image_uri: "registry.cloudflare.com/some-account-id/test:latest",
 			constraints: { tier: 1 },
 			observability: {
 				logs_enabled: false,
 			},
+		});
+	});
+
+	it("should default max_instances and rollout_step_percentage accordingly", async () => {
+		writeFileSync("Dockerfile", "FROM scratch");
+
+		const config: Config = {
+			name: "test-worker",
+			configPath: "./wrangler.toml",
+			topLevelName: "test-worker",
+			containers: [
+				{
+					class_name: "TestContainer",
+					image: path.resolve("./Dockerfile"),
+					name: "test-container",
+				},
+			],
+			durable_objects: {
+				bindings: [
+					{
+						name: "TEST_DO",
+						class_name: "TestContainer",
+					},
+				],
+			},
+		} as Partial<Config> as Config;
+
+		const result = await getNormalizedContainerOptions(config, {});
+
+		expect(result).toHaveLength(1);
+		expect(result[0]).toMatchObject({
+			name: "test-container",
+			class_name: "TestContainer",
+			max_instances: 20,
+			rollout_step_percentage: 100,
 		});
 	});
 
@@ -400,6 +435,9 @@ describe("getNormalizedContainerOptions", () => {
 						regions: ["us-east-1", "us-west-2"],
 						cities: ["NYC", "SF"],
 					},
+					affinities: {
+						hardware_generation: "highest-overall-performance",
+					},
 				},
 			],
 			durable_objects: {
@@ -428,6 +466,9 @@ describe("getNormalizedContainerOptions", () => {
 				tier: 2,
 				regions: ["US-EAST-1", "US-WEST-2"],
 				cities: ["nyc", "sf"],
+			},
+			affinities: {
+				hardware_generation: "highest-overall-performance",
 			},
 			observability: {
 				logs_enabled: true,
@@ -470,7 +511,7 @@ describe("getNormalizedContainerOptions", () => {
 			scheduling_policy: "default",
 			rollout_step_percentage: [10, 100],
 			rollout_kind: "full_auto",
-			instance_type: "dev",
+			instance_type: "lite",
 			dockerfile: expect.stringMatching(/[/\\]nested[/\\]Dockerfile$/),
 			image_build_context: expect.stringMatching(/[/\\]nested$/),
 			image_vars: undefined,

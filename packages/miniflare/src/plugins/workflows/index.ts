@@ -1,5 +1,6 @@
 import fs from "fs/promises";
 import SCRIPT_WORKFLOWS_BINDING from "worker:workflows/binding";
+import SCRIPT_WORKFLOWS_WRAPPED_BINDING from "worker:workflows/wrapped-binding";
 import { z } from "zod";
 import { Service } from "../../runtime";
 import { getUserServiceName } from "../core";
@@ -43,13 +44,21 @@ export const WORKFLOWS_PLUGIN: Plugin<
 		return Object.entries(options.workflows ?? {}).map(
 			([bindingName, workflow]) => ({
 				name: bindingName,
-				service: {
-					name: getUserBindingServiceName(
-						WORKFLOWS_PLUGIN_NAME,
-						workflow.name,
-						workflow.remoteProxyConnectionString
-					),
-					entrypoint: "WorkflowBinding",
+				wrapped: {
+					moduleName: `${WORKFLOWS_PLUGIN_NAME}:local-wrapped-binding`,
+					innerBindings: [
+						{
+							name: "binding",
+							service: {
+								name: getUserBindingServiceName(
+									WORKFLOWS_PLUGIN_NAME,
+									workflow.name,
+									workflow.remoteProxyConnectionString
+								),
+								entrypoint: "WorkflowBinding",
+							},
+						},
+					],
 				},
 			})
 		);
@@ -62,6 +71,20 @@ export const WORKFLOWS_PLUGIN: Plugin<
 				new ProxyNodeBinding(),
 			])
 		);
+	},
+
+	getExtensions({}) {
+		return [
+			{
+				modules: [
+					{
+						name: `${WORKFLOWS_PLUGIN_NAME}:local-wrapped-binding`,
+						esModule: SCRIPT_WORKFLOWS_WRAPPED_BINDING(),
+						internal: true,
+					},
+				],
+			},
+		];
 	},
 
 	async getServices({ options, sharedOptions, tmpPath, defaultPersistRoot }) {
@@ -82,7 +105,7 @@ export const WORKFLOWS_PLUGIN: Plugin<
 
 		// this creates one miniflare service per workflow that the user's script has. we should dedupe engine definition later
 		const services = Object.entries(options.workflows ?? {}).map<Service>(
-			([_bindingName, workflow]) => {
+			([bindingName, workflow]) => {
 				// NOTE(lduarte): the engine unique namespace key must be unique per workflow definition
 				// otherwise workerd will crash because there's two equal DO namespaces
 				const uniqueKey = `miniflare-workflows-${workflow.name}`;
@@ -123,6 +146,10 @@ export const WORKFLOWS_PLUGIN: Plugin<
 									name: getUserServiceName(workflow.scriptName),
 									entrypoint: workflow.className,
 								},
+							},
+							{
+								name: "BINDING_NAME",
+								json: JSON.stringify(bindingName),
 							},
 						],
 					},

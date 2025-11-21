@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import assert from "node:assert";
 
 export default {
@@ -68,6 +69,26 @@ export const WorkerdTests: Record<string, () => void> = {
 		assert(array.every((v) => v >= 0 && v <= 0xff_ff_ff_ff));
 	},
 
+	async testCrypto() {
+		const crypto = await import("node:crypto");
+
+		assert.strictEqual(typeof crypto.pseudoRandomBytes, "function");
+
+		const removeEolV22 = getRuntimeFlagValue("remove_nodejs_compat_eol_v22");
+
+		if (removeEolV22) {
+			assert.strictEqual(crypto.Cipher, undefined);
+			assert.strictEqual(crypto.Decipher, undefined);
+			assert.strictEqual(crypto.createCipher, undefined);
+			assert.strictEqual(crypto.createDecipher, undefined);
+		} else {
+			assert.strictEqual(typeof crypto.Cipher, "function");
+			assert.strictEqual(typeof crypto.Decipher, "function");
+			assert.strictEqual(typeof crypto.createCipher, "function");
+			assert.strictEqual(typeof crypto.createDecipher, "function");
+		}
+	},
+
 	async testImplementsBuffer() {
 		const encoder = new TextEncoder();
 		const buffer = await import("node:buffer");
@@ -106,6 +127,8 @@ export const WorkerdTests: Record<string, () => void> = {
 			"assert/strict",
 			"async_hooks",
 			"buffer",
+			"constants",
+			"crypto",
 			"diagnostics_channel",
 			"dns",
 			"dns/promises",
@@ -115,14 +138,17 @@ export const WorkerdTests: Record<string, () => void> = {
 			"path/posix",
 			"path/win32",
 			"querystring",
+			"module",
 			"stream",
 			"stream/consumers",
 			"stream/promises",
 			"stream/web",
 			"string_decoder",
+			"sys",
 			"timers",
 			"timers/promises",
 			"url",
+			"util",
 			"util/types",
 			"zlib",
 		];
@@ -138,6 +164,36 @@ export const WorkerdTests: Record<string, () => void> = {
 		assert.strictEqual(types.isAnyArrayBuffer(new ArrayBuffer(0)), true);
 		assert.strictEqual(util.isArray([]), true);
 		assert.strictEqual(util.isDeepStrictEqual(0, 0), true);
+
+		// @ts-expect-error `_errnoException` is not part of the public API
+		assert.strictEqual(typeof util._errnoException, "function");
+		// @ts-expect-error `_exceptionWithHostPort` is not part of the public API
+		assert.strictEqual(typeof util._exceptionWithHostPort, "function");
+
+		const removeEolV23 = getRuntimeFlagValue("remove_nodejs_compat_eol_v23");
+
+		if (removeEolV23) {
+			assert.strictEqual(util.isBoolean, undefined);
+			assert.strictEqual(util.isBuffer, undefined);
+			assert.strictEqual(util.isDate, undefined);
+			assert.strictEqual(util.isError, undefined);
+		} else {
+			assert.strictEqual(util.isBoolean(true), true);
+			assert.strictEqual(util.isBuffer(true), false);
+			assert.strictEqual(util.isBuffer(Buffer.from("hello world")), true);
+			assert.strictEqual(util.isDate(new Date()), true);
+			assert.strictEqual(util.isError(new Error()), true);
+			assert.strictEqual(util.isFunction(new Error()), false);
+			assert.strictEqual(util.isNull(null), true);
+			assert.strictEqual(util.isNullOrUndefined(null), true);
+			assert.strictEqual(util.isNumber(1), true);
+			assert.strictEqual(util.isObject({}), true);
+			assert.strictEqual(util.isPrimitive(true), true);
+			assert.strictEqual(util.isRegExp(true), false);
+			assert.strictEqual(util.isString(true), false);
+			assert.strictEqual(util.isSymbol(true), false);
+			assert.strictEqual(util.isUndefined(undefined), true);
+		}
 	},
 
 	async testPath() {
@@ -157,9 +213,17 @@ export const WorkerdTests: Record<string, () => void> = {
 					reject(error);
 					return;
 				}
-				assert.ok(Array.isArray(results[0]));
-				assert.strictEqual(results.length, 1);
-				assert.ok(results[0][0].startsWith("v=spf1"));
+				assert.ok(Array.isArray(results));
+				assert.ok(results.length >= 1);
+				let foundSpf = false;
+				for (const result of results) {
+					assert.ok(Array.isArray(result));
+					if (result.length >= 1) {
+						assert.strictEqual(typeof result[0], "string");
+						foundSpf ||= result[0].startsWith("v=spf1");
+					}
+				}
+				assert.ok(foundSpf);
 				resolve(null);
 			});
 		});
@@ -341,5 +405,172 @@ export const WorkerdTests: Record<string, () => void> = {
 			return storage.getStore();
 		});
 		assert.deepStrictEqual(result, { test: "require" });
+	},
+
+	async testFs() {
+		const fs = await import("node:fs");
+		const fsp = await import("node:fs/promises");
+
+		const useNativeFs = getRuntimeFlagValue("enable_nodejs_fs_module");
+
+		if (useNativeFs) {
+			fs.writeFileSync("/tmp/sync", "sync");
+			assert.strictEqual(fs.readFileSync("/tmp/sync", "utf-8"), "sync");
+			await fsp.writeFile("/tmp/async", "async");
+			assert.strictEqual(await fsp.readFile("/tmp/async", "utf-8"), "async");
+
+			const blob = await fs.openAsBlob("/tmp/sync");
+			assert.ok(blob instanceof Blob);
+
+			// Old names in fs namespace
+			assert.strictEqual((fs as any).FileReadStream, fs.ReadStream);
+			assert.strictEqual((fs as any).FileWriteStream, fs.WriteStream);
+			assert.equal((fs as any).F_OK, 0);
+			assert.equal((fs as any).R_OK, 4);
+			assert.equal((fs as any).W_OK, 2);
+			assert.equal((fs as any).X_OK, 1);
+		} else {
+			assert.throws(
+				() => fs.readFileSync("/tmp/file", "utf-8"),
+				/not implemented/
+			);
+			await assert.rejects(
+				async () => await fsp.readFile("/tmp/file", "utf-8"),
+				/not implemented/
+			);
+
+			assert.throws(() => fs.openAsBlob("/tmp/sync"), /not implemented/);
+		}
+	},
+
+	async testModule() {
+		const module = await import("node:module");
+		const exportNames = [
+			"createRequire",
+			"enableCompileCache",
+			"findSourceMap",
+			"getCompileCacheDir",
+			"getSourceMapsSupport",
+			"isBuiltin",
+			"register",
+			"runMain",
+			"setSourceMapsSupport",
+			"stripTypeScriptTypes",
+			"syncBuiltinESMExports",
+			"wrap",
+			"flushCompileCache",
+			"findPackageJSON",
+			"_debug",
+			"_findPath",
+			"_initPaths",
+			"_load",
+			"_preloadModules",
+			"_resolveFilename",
+			"_resolveLookupPaths",
+			"_nodeModulePaths",
+			"Module",
+			"SourceMap",
+		];
+
+		for (const name of exportNames) {
+			// @ts-expect-error TS7053
+			assert.strictEqual(typeof module[name], "function");
+		}
+
+		// @ts-expect-error TS2339 Invalid node/types.
+		assert.ok(Array.isArray(module.globalPaths));
+		assert.ok(Array.isArray(module.builtinModules));
+		// @ts-expect-error TS2339 Invalid node/types.
+		assert.strictEqual(typeof module.constants, "object");
+		// @ts-expect-error TS2339 Invalid node/types.
+		assert.strictEqual(typeof module._cache, "object");
+		// @ts-expect-error TS2339 Invalid node/types.
+		assert.strictEqual(typeof module._extensions, "object");
+		// @ts-expect-error TS2339 Invalid node/types.
+		assert.strictEqual(typeof module._pathCache, "object");
+	},
+
+	async testConstants() {
+		const constants = await import("node:constants");
+
+		assert.deepStrictEqual(constants.O_RDONLY, 0);
+		assert.deepStrictEqual(constants.O_WRONLY, 1);
+		assert.deepStrictEqual(constants.O_RDWR, 2);
+	},
+
+	async testHttp2() {
+		const http2 = await import("node:http2");
+
+		assert.strictEqual(typeof http2.createSecureServer, "function");
+		assert.strictEqual(typeof http2.connect, "function");
+		assert.strictEqual(http2.constants.HTTP2_HEADER_STATUS, ":status");
+	},
+
+	async testProcess() {
+		const mProcess = await import("node:process");
+		const gProcess = globalThis.process;
+
+		const useV2 = getRuntimeFlagValue("enable_nodejs_process_v2");
+
+		for (const p of [mProcess, gProcess]) {
+			assert.equal(typeof (p as any).binding, "function");
+			if (useV2) {
+				// workerd implementation only
+				assert.equal(p.arch, "x64");
+				assert.equal(p.title, "workerd");
+			} else {
+				// unenv implementation only
+				assert.equal(p.arch, "");
+				assert.equal(p.title, "");
+			}
+
+			assert.doesNotThrow(() => p.chdir("/tmp"));
+			assert.equal(typeof p.cwd(), "string");
+		}
+
+		// Event APIs are only available on global process
+		assert.equal(typeof gProcess.addListener, "function");
+		assert.equal(typeof gProcess.eventNames, "function");
+		assert.equal(typeof gProcess.getMaxListeners, "function");
+		assert.equal(typeof gProcess.listenerCount, "function");
+		assert.equal(typeof gProcess.listeners, "function");
+		assert.equal(typeof gProcess.off, "function");
+		assert.equal(typeof gProcess.on, "function");
+		assert.equal(typeof gProcess.once, "function");
+		assert.equal(typeof gProcess.prependListener, "function");
+		assert.equal(typeof gProcess.prependOnceListener, "function");
+		assert.equal(typeof gProcess.rawListeners, "function");
+		assert.equal(typeof gProcess.removeAllListeners, "function");
+		assert.equal(typeof gProcess.removeListener, "function");
+		assert.equal(typeof gProcess.setMaxListeners, "function");
+	},
+
+	async testPunycode() {
+		const punycode = await import("node:punycode");
+
+		assert.strictEqual(typeof punycode.decode, "function");
+		assert.strictEqual(typeof punycode.encode, "function");
+		assert.strictEqual(typeof punycode.toASCII, "function");
+		assert.strictEqual(typeof punycode.toUnicode, "function");
+		assert.strictEqual(
+			punycode.toASCII("Bücher@日本語.com"),
+			"Bücher@xn--wgv71a119e.com"
+		);
+		assert.strictEqual(
+			punycode.toUnicode("Bücher@xn--wgv71a119e.com"),
+			"Bücher@日本語.com"
+		);
+	},
+
+	async testCluster() {
+		const { default: cluster } = await import("node:cluster");
+
+		assert.strictEqual(cluster.isMaster, true);
+		assert.strictEqual(cluster.isPrimary, true);
+		assert.strictEqual(cluster.isWorker, false);
+		assert.throws(() => cluster.setupPrimary(), /not implemented/);
+		assert.throws(() => cluster.setupMaster(), /not implemented/);
+		assert.throws(() => cluster.disconnect(), /not implemented/);
+		assert.throws(() => cluster.fork(), /not implemented/);
 	},
 };

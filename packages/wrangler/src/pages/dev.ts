@@ -10,7 +10,7 @@ import { isBuildFailure } from "../deployment-bundle/build-failures";
 import { shouldCheckFetch } from "../deployment-bundle/bundle";
 import { esbuildAliasExternalPlugin } from "../deployment-bundle/esbuild-plugins/alias-external";
 import { validateNodeCompatMode } from "../deployment-bundle/node-compat";
-import { startDev } from "../dev";
+import { startDev } from "../dev/start-dev";
 import { FatalError, UserError } from "../errors";
 import { run } from "../experimental-flags";
 import { logger } from "../logger";
@@ -239,18 +239,6 @@ export const pagesDevCommand = createCommand({
 			description:
 				"Show interactive dev session (defaults to true if the terminal supports interactivity)",
 			type: "boolean",
-		},
-		"experimental-vectorize-bind-to-prod": {
-			type: "boolean",
-			description:
-				"Bind to production Vectorize indexes in local development mode",
-			default: false,
-		},
-		"experimental-images-local-mode": {
-			type: "boolean",
-			description:
-				"Use a local lower-fidelity implementation of the Images binding",
-			default: false,
 		},
 	},
 	positionalArgs: ["directory", "command"],
@@ -884,8 +872,8 @@ export const pagesDevCommand = createCommand({
 			{
 				MULTIWORKER: Array.isArray(args.config),
 				RESOURCES_PROVISION: false,
-				REMOTE_BINDINGS: false,
 				DEPLOY_REMOTE_DIFF_CHECK: false,
+				AUTOCREATE_RESOURCES: false,
 			},
 			() =>
 				startDev({
@@ -952,9 +940,7 @@ export const pagesDevCommand = createCommand({
 					persistTo: args.persistTo,
 					logLevel: args.logLevel ?? "log",
 					experimentalProvision: undefined,
-					experimentalRemoteBindings: false,
-					experimentalVectorizeBindToProd: false,
-					experimentalImagesLocalMode: false,
+					experimentalAutoCreate: false,
 					enableIpc: true,
 					config: Array.isArray(args.config) ? args.config : undefined,
 					site: undefined,

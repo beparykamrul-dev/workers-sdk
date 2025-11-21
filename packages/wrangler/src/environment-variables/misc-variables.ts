@@ -46,6 +46,14 @@ export const getWranglerSendMetricsFromEnv =
 	});
 
 /**
+ * `WRANGLER_SEND_ERROR_REPORTS` can override whether we attempt to send error reports to Sentry.
+ */
+export const getWranglerSendErrorReportsFromEnv =
+	getBooleanEnvironmentVariableFactory({
+		variableName: "WRANGLER_SEND_ERROR_REPORTS",
+	});
+
+/**
  * Set `WRANGLER_API_ENVIRONMENT` environment variable to "staging" to tell Wrangler to hit the staging APIs rather than production.
  */
 export const getCloudflareApiEnvironmentFromEnv = getEnvironmentVariableFactory(
@@ -272,6 +280,12 @@ export const getDockerPath = getEnvironmentVariableFactory({
 	},
 });
 
+export const getSubdomainMixedStateCheckDisabled =
+	getBooleanEnvironmentVariableFactory({
+		variableName: "WRANGLER_DISABLE_SUBDOMAIN_MIXED_STATE_CHECK",
+		defaultValue: false,
+	});
+
 /**
 /**
  * `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV` specifies whether to load vars for local dev from `.env` files.
@@ -290,3 +304,12 @@ export const getCloudflareIncludeProcessEnvFromEnv =
 		variableName: "CLOUDFLARE_INCLUDE_PROCESS_ENV",
 		defaultValue: false,
 	});
+
+export const getTraceHeader = getEnvironmentVariableFactory({
+	variableName: "WRANGLER_TRACE_ID",
+});
+
+export const getDisableConfigWatching = getBooleanEnvironmentVariableFactory({
+	variableName: "WRANGLER_CI_DISABLE_CONFIG_WATCHING",
+	defaultValue: false,
+});

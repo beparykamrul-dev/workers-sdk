@@ -1,35 +1,17 @@
 import assert from "node:assert";
 import events from "node:events";
-import path from "node:path";
-import { bold, green } from "@cloudflare/cli/colors";
-import { generateContainerBuildId } from "@cloudflare/containers-shared";
 import { isWebContainer } from "@webcontainer/env";
-import dedent from "ts-dedent";
-import { DevEnv } from "./api";
-import { MultiworkerRuntimeController } from "./api/startDevWorker/MultiworkerRuntimeController";
-import { NoOpProxyController } from "./api/startDevWorker/NoOpProxyController";
-import { convertCfWorkerInitBindingsToBindings } from "./api/startDevWorker/utils";
 import { getAssetsOptions } from "./assets";
 import { configFileName, formatConfigSnippet } from "./config";
 import { createCommand } from "./core/create-command";
 import { validateRoutes } from "./deploy/deploy";
-import { validateNodeCompatMode } from "./deployment-bundle/node-compat";
 import { getVarsForDev } from "./dev/dev-vars";
-import registerDevHotKeys from "./dev/hotkeys";
-import { getRegistryPath } from "./environment-variables/misc-variables";
+import { startDev } from "./dev/start-dev";
 import { UserError } from "./errors";
-import { getFlag } from "./experimental-flags";
-import isInteractive from "./is-interactive";
 import { logger } from "./logger";
-import { getSiteAssetPaths } from "./sites";
-import { requireApiToken, requireAuth } from "./user";
-import {
-	collectKeyValues,
-	collectPlainTextVars,
-} from "./utils/collectKeyValues";
 import { mergeWithOverride } from "./utils/mergeWithOverride";
 import { getHostFromRoute } from "./zones";
-import type { AsyncHook, StartDevWorkerInput, Trigger } from "./api";
+import type { Trigger } from "./api";
 import type { Config, Environment } from "./config";
 import type {
 	EnvironmentNonInheritable,
@@ -46,9 +28,7 @@ import type {
 	CfService,
 	CfWorkerInit,
 } from "./deployment-bundle/worker";
-import type { CfAccount } from "./dev/create-worker-preview";
 import type { EnablePagesAssetsServiceBindingOptions } from "./miniflare-cli/types";
-import type { watch } from "chokidar";
 import type { Json } from "miniflare";
 
 export const dev = createCommand({
@@ -57,8 +37,8 @@ export const dev = createCommand({
 		overrideExperimentalFlags: (args) => ({
 			MULTIWORKER: Array.isArray(args.config),
 			RESOURCES_PROVISION: args.experimentalProvision ?? false,
-			REMOTE_BINDINGS: args.experimentalRemoteBindings ?? false,
 			DEPLOY_REMOTE_DIFF_CHECK: false,
+			AUTOCREATE_RESOURCES: args.experimentalAutoCreate,
 		}),
 	},
 	metadata: {
@@ -276,18 +256,6 @@ export const dev = createCommand({
 				"Show interactive dev session (defaults to true if the terminal supports interactivity)",
 			type: "boolean",
 		},
-		"experimental-vectorize-bind-to-prod": {
-			type: "boolean",
-			describe:
-				"Bind to production Vectorize indexes in local development mode",
-			default: false,
-		},
-		"experimental-images-local-mode": {
-			type: "boolean",
-			describe:
-				"Use a local lower-fidelity implementation of the Images binding",
-			default: false,
-		},
 	},
 	async validateArgs(args) {
 		if (args.nodeCompat) {
@@ -382,307 +350,6 @@ export type StartDevOptions = DevArguments &
 		containerEngine?: string;
 	};
 
-async function getPagesAssetsFetcher(
-	options: EnablePagesAssetsServiceBindingOptions | undefined
-): Promise<StartDevWorkerInput["bindings"] | undefined> {
-	if (options !== undefined) {
-		// `./miniflare-cli/assets` dynamically imports`@cloudflare/pages-shared/environment-polyfills`.
-		// `@cloudflare/pages-shared/environment-polyfills/types.ts` defines `global`
-		// augmentations that pollute the `import`-site's typing environment.
-		//
-		// We `require` instead of `import`ing here to avoid polluting the main
-		// `wrangler` TypeScript project with the `global` augmentations. This
-		// relies on the fact that `require` is untyped.
-		//
-		// eslint-disable-next-line @typescript-eslint/no-require-imports
-		const generateASSETSBinding = require("./miniflare-cli/assets").default;
-		return {
-			ASSETS: {
-				type: "fetcher",
-				fetcher: await generateASSETSBinding({
-					log: logger,
-					...options,
-				}),
-			},
-		};
-	}
-}
-
-async function setupDevEnv(
-	devEnv: DevEnv,
-	configPath: string | undefined,
-	auth: AsyncHook<CfAccount, [Pick<Config, "account_id">]>,
-	args: Partial<StartDevOptions> & { multiworkerPrimary?: boolean }
-) {
-	await devEnv.config.set(
-		{
-			name: args.name,
-			config: configPath,
-			entrypoint: args.script,
-			compatibilityDate: args.compatibilityDate,
-			compatibilityFlags: args.compatibilityFlags,
-			triggers: args.routes?.map<Extract<Trigger, { type: "route" }>>((r) => ({
-				type: "route",
-				pattern: r,
-			})),
-			env: args.env,
-			envFiles: args.envFile,
-			build: {
-				bundle: args.bundle !== undefined ? args.bundle : undefined,
-				define: collectKeyValues(args.define),
-				jsxFactory: args.jsxFactory,
-				jsxFragment: args.jsxFragment,
-				tsconfig: args.tsconfig,
-				minify: args.minify,
-				processEntrypoint: args.processEntrypoint,
-				additionalModules: args.additionalModules,
-				moduleRoot: args.moduleRoot,
-				moduleRules: args.rules,
-				nodejsCompatMode: (parsedConfig: Config) =>
-					validateNodeCompatMode(
-						args.compatibilityDate ?? parsedConfig.compatibility_date,
-						args.compatibilityFlags ?? parsedConfig.compatibility_flags ?? [],
-						{
-							noBundle: args.noBundle ?? parsedConfig.no_bundle,
-						}
-					),
-			},
-			bindings: {
-				...(await getPagesAssetsFetcher(args.enablePagesAssetsServiceBinding)),
-				...collectPlainTextVars(args.var),
-				...convertCfWorkerInitBindingsToBindings({
-					kv_namespaces: args.kv,
-					vars: args.vars,
-					send_email: undefined,
-					wasm_modules: undefined,
-					text_blobs: undefined,
-					browser: undefined,
-					ai: args.ai,
-					images: undefined,
-					version_metadata: args.version_metadata,
-					data_blobs: undefined,
-					durable_objects: { bindings: args.durableObjects ?? [] },
-					workflows: undefined,
-					queues: undefined,
-					r2_buckets: args.r2,
-					d1_databases: args.d1Databases,
-					vectorize: undefined,
-					hyperdrive: undefined,
-					secrets_store_secrets: undefined,
-					unsafe_hello_world: undefined,
-					services: args.services,
-					analytics_engine_datasets: undefined,
-					dispatch_namespaces: undefined,
-					mtls_certificates: undefined,
-					pipelines: undefined,
-					logfwdr: undefined,
-					unsafe: undefined,
-					assets: undefined,
-				}),
-			},
-			dev: {
-				auth,
-				remote: !args.forceLocal && args.remote,
-				server: {
-					hostname: args.ip,
-					port: args.port,
-					secure:
-						args.localProtocol === undefined
-							? undefined
-							: args.localProtocol === "https",
-					httpsCertPath: args.httpsCertPath,
-					httpsKeyPath: args.httpsKeyPath,
-				},
-				inspector: {
-					port: args.inspectorPort,
-				},
-				origin: {
-					hostname: args.host ?? args.localUpstream,
-					secure:
-						args.upstreamProtocol === undefined
-							? undefined
-							: args.upstreamProtocol === "https",
-				},
-				persist: args.persistTo,
-				liveReload: args.liveReload,
-				testScheduled: args.testScheduled,
-				logLevel: args.logLevel,
-				registry: args.disableDevRegistry ? undefined : getRegistryPath(),
-				bindVectorizeToProd: args.experimentalVectorizeBindToProd,
-				imagesLocalMode: args.experimentalImagesLocalMode,
-				multiworkerPrimary: args.multiworkerPrimary,
-				enableContainers: args.enableContainers,
-				dockerPath: args.dockerPath,
-				// initialise with a random id
-				containerBuildId: generateContainerBuildId(),
-			},
-			legacy: {
-				site: (configParam) => {
-					const legacyAssetPaths = getResolvedSiteAssetPaths(args, configParam);
-					return Boolean(args.site || configParam.site) && legacyAssetPaths
-						? {
-								bucket: path.join(
-									legacyAssetPaths.baseDirectory,
-									legacyAssetPaths?.assetDirectory
-								),
-								include: legacyAssetPaths.includePatterns,
-								exclude: legacyAssetPaths.excludePatterns,
-							}
-						: undefined;
-				},
-				enableServiceEnvironments: !(args.legacyEnv ?? true),
-			},
-			assets: args.assets,
-		} satisfies StartDevWorkerInput,
-		true
-	);
-	return devEnv;
-}
-
-export async function startDev(args: StartDevOptions) {
-	let configFileWatcher: ReturnType<typeof watch> | undefined;
-	let assetsWatcher: ReturnType<typeof watch> | undefined;
-	let devEnv: DevEnv | DevEnv[] | undefined;
-	let teardownRegistryPromise:
-		| Promise<(name?: string) => Promise<void>>
-		| undefined;
-
-	let unregisterHotKeys: (() => void) | undefined;
-	try {
-		if (args.logLevel) {
-			logger.loggerLevel = args.logLevel;
-		}
-
-		const authHook: AsyncHook<CfAccount, [Pick<Config, "account_id">]> = async (
-			config
-		) => {
-			const hotkeysDisplayed = !!unregisterHotKeys;
-			let accountId = args.accountId;
-			if (!accountId) {
-				unregisterHotKeys?.();
-				accountId = await requireAuth(config);
-				if (hotkeysDisplayed) {
-					assert(devEnv !== undefined);
-					unregisterHotKeys = registerDevHotKeys(
-						Array.isArray(devEnv) ? devEnv : [devEnv],
-						args
-					);
-				}
-			}
-			return {
-				accountId,
-				apiToken: requireApiToken(),
-			};
-		};
-
-		if (args.remote) {
-			logger.log(
-				bold(
-					dedent`
-						Support for remote bindings in ${green("`wrangler dev`")} is now available in public beta as a replacement for ${green("`wrangler dev --remote`")}. Try it out now by running ${green("`wrangler dev --x-remote-bindings`")} with the ${green("`experimental_remote`")} option enabled on your resources and let us know how it goes!
-						This gives you access to remote resources in development while retaining all the usual benefits of local dev: fast iteration speed, breakpoint debugging, and more.
-
-						Refer to https://developers.cloudflare.com/workers/development-testing/#remote-bindings for more information.`
-				)
-			);
-		}
-
-		if (Array.isArray(args.config)) {
-			const runtime = new MultiworkerRuntimeController(args.config.length);
-
-			const primaryDevEnv = new DevEnv({ runtimes: [runtime] });
-
-			// Set up the primary DevEnv (the one that the ProxyController will connect to)
-			devEnv = [
-				await setupDevEnv(primaryDevEnv, args.config[0], authHook, {
-					...args,
-					multiworkerPrimary: true,
-				}),
-			];
-
-			// Set up all auxiliary DevEnvs
-			devEnv.push(
-				...(await Promise.all(
-					(args.config as string[]).slice(1).map((c) => {
-						return setupDevEnv(
-							new DevEnv({
-								runtimes: [runtime],
-								proxy: new NoOpProxyController(),
-							}),
-							c,
-							authHook,
-							{
-								disableDevRegistry: args.disableDevRegistry,
-								multiworkerPrimary: false,
-							}
-						);
-					})
-				))
-			);
-			if (isInteractive() && args.showInteractiveDevSession !== false) {
-				unregisterHotKeys = registerDevHotKeys(devEnv, args);
-			}
-		} else {
-			devEnv = new DevEnv();
-
-			await setupDevEnv(devEnv, args.config, authHook, args);
-
-			if (isInteractive() && args.showInteractiveDevSession !== false) {
-				unregisterHotKeys = registerDevHotKeys([devEnv], args);
-			}
-		}
-
-		const [primaryDevEnv, ...secondary] = Array.isArray(devEnv)
-			? devEnv
-			: [devEnv];
-
-		// The ProxyWorker will have a stable host and port, so only listen for the first update
-		void primaryDevEnv.proxy.ready.promise.then(({ url }) => {
-			if (args.onReady) {
-				args.onReady(url.hostname, parseInt(url.port));
-			}
-
-			if (
-				(args.enableIpc || !args.onReady) &&
-				process.send &&
-				typeof vitest === "undefined"
-			) {
-				process.send(
-					JSON.stringify({
-						event: "DEV_SERVER_READY",
-						ip: url.hostname,
-						port: parseInt(url.port),
-					})
-				);
-			}
-		});
-
-		return {
-			devEnv: primaryDevEnv,
-			secondary,
-			unregisterHotKeys,
-			teardownRegistryPromise,
-		};
-	} catch (e) {
-		await Promise.allSettled([
-			configFileWatcher?.close(),
-			assetsWatcher?.close(),
-			...(Array.isArray(devEnv)
-				? devEnv.map((d) => d.teardown())
-				: [devEnv?.teardown()]),
-			(async () => {
-				if (teardownRegistryPromise) {
-					assert(devEnv === undefined || !Array.isArray(devEnv));
-					const teardownRegistry = await teardownRegistryPromise;
-					await teardownRegistry(devEnv?.config.latestConfig?.name);
-				}
-				unregisterHotKeys?.();
-			})(),
-		]);
-		throw e;
-	}
-}
-
 /**
  * mask anything that was overridden in .dev.vars
  * so that we don't log potential secrets into the terminal
@@ -769,18 +436,6 @@ export function getInferredHost(
 	}
 }
 
-function getResolvedSiteAssetPaths(
-	args: Partial<StartDevOptions>,
-	configParam: Config
-) {
-	return getSiteAssetPaths(
-		configParam,
-		args.site,
-		args.siteInclude,
-		args.siteExclude
-	);
-}
-
 /**
  * Gets the bindings for the Cloudflare Worker.
  *
@@ -798,8 +453,7 @@ export function getBindings(
 	env: string | undefined,
 	envFiles: string[] | undefined,
 	local: boolean,
-	args: AdditionalDevProps,
-	remoteBindingsEnabled = getFlag("REMOTE_BINDINGS")
+	args: AdditionalDevProps
 ): CfWorkerInit["bindings"] {
 	/**
 	 * In Pages, KV, DO, D1, R2, AI and service bindings can be specified as
@@ -809,7 +463,7 @@ export function getBindings(
 	 */
 	// merge KV bindings
 	const kvConfig = (configParam.kv_namespaces || []).map<CfKvNamespace>(
-		({ binding, preview_id, id, experimental_remote }) => {
+		({ binding, preview_id, id, remote }) => {
 			// In remote `dev`, we make folks use a separate kv namespace called
 			// `preview_id` instead of `id` so that they don't
 			// break production data. So here we check that a `preview_id`
@@ -830,7 +484,7 @@ export function getBindings(
 			return {
 				binding,
 				id: preview_id ?? id,
-				experimental_remote: remoteBindingsEnabled && experimental_remote,
+				remote: remote,
 			} satisfies CfKvNamespace;
 		}
 	);
@@ -851,7 +505,7 @@ export function getBindings(
 		if (local) {
 			return {
 				...d1Db,
-				experimental_remote: remoteBindingsEnabled && d1Db.experimental_remote,
+				remote: d1Db.remote,
 				database_id,
 			} satisfies CfD1Database;
 		}
@@ -869,13 +523,7 @@ export function getBindings(
 	// merge R2 bindings
 	const r2Config: EnvironmentNonInheritable["r2_buckets"] =
 		configParam.r2_buckets?.map(
-			({
-				binding,
-				preview_bucket_name,
-				bucket_name,
-				jurisdiction,
-				experimental_remote,
-			}) => {
+			({ binding, preview_bucket_name, bucket_name, jurisdiction, remote }) => {
 				// same idea as kv namespace preview id,
 				// same copy-on-write TODO
 				if (!preview_bucket_name && !local) {
@@ -890,7 +538,7 @@ export function getBindings(
 					binding,
 					bucket_name: preview_bucket_name ?? bucket_name,
 					jurisdiction,
-					experimental_remote: remoteBindingsEnabled && experimental_remote,
+					remote: remote,
 				} satisfies CfR2Bucket;
 			}
 		) || [];
@@ -908,19 +556,23 @@ export function getBindings(
 		(service) =>
 			({
 				...service,
-				experimental_remote:
-					remoteBindingsEnabled &&
-					"experimental_remote" in service &&
-					!!service.experimental_remote,
+				remote: "remote" in service && !!service.remote,
 			}) satisfies CfService
 	);
 
 	// Hyperdrive bindings
 	const hyperdriveBindings = configParam.hyperdrive.map((hyperdrive) => {
-		const connectionStringFromEnv =
-			process.env[
-				`WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_${hyperdrive.binding}`
-			];
+		const prefix = `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_`;
+		const deprecatedPrefix = `WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_`;
+
+		let varName = `${prefix}${hyperdrive.binding}`;
+		let connectionStringFromEnv = process.env[varName];
+
+		if (!connectionStringFromEnv) {
+			varName = `${deprecatedPrefix}${hyperdrive.binding}`;
+			connectionStringFromEnv = process.env[varName];
+		}
+
 		// only require a local connection string in the wrangler file or the env if not using dev --remote
 		if (
 			local &&
@@ -928,7 +580,7 @@ export function getBindings(
 			hyperdrive.localConnectionString === undefined
 		) {
 			throw new UserError(
-				`When developing locally, you should use a local Postgres connection string to emulate Hyperdrive functionality. Please setup Postgres locally and set the value of the 'WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING_${hyperdrive.binding}' variable or "${hyperdrive.binding}"'s "localConnectionString" to the Postgres connection string.`,
+				`When developing locally, you should use a local Postgres connection string to emulate Hyperdrive functionality. Please setup Postgres locally and set the value of the '${prefix}${hyperdrive.binding}' variable or "${hyperdrive.binding}"'s "localConnectionString" to the Postgres connection string.`,
 				{ telemetryMessage: "no local hyperdrive connection string" }
 			);
 		}
@@ -936,8 +588,13 @@ export function getBindings(
 		// If there is a non-empty connection string specified in the environment,
 		// use that as our local connection string configuration.
 		if (connectionStringFromEnv) {
+			if (varName.startsWith(deprecatedPrefix)) {
+				logger.once.warn(
+					`Using "${deprecatedPrefix}<BINDING_NAME>" environment variable. This is deprecated. Please use "${prefix}<BINDING_NAME>" instead.`
+				);
+			}
 			logger.log(
-				`Found a non-empty WRANGLER_HYPERDRIVE_LOCAL_CONNECTION_STRING variable for binding. Hyperdrive will connect to this database during local development.`
+				`Found a non-empty ${varName} variable for binding. Hyperdrive will connect to this database during local development.`
 			);
 			hyperdrive.localConnectionString = connectionStringFromEnv;
 		}
@@ -952,7 +609,7 @@ export function getBindings(
 				binding: queue.binding,
 				queue_name: queue.queue,
 				delivery_delay: queue.delivery_delay,
-				experimental_remote: remoteBindingsEnabled && queue.experimental_remote,
+				remote: queue.remote,
 			} satisfies CfQueue;
 		}),
 	];
@@ -990,6 +647,7 @@ export function getBindings(
 		hyperdrive: hyperdriveBindings,
 		secrets_store_secrets: configParam.secrets_store_secrets,
 		services: mergedServiceBindings,
+		vpc_services: configParam.vpc_services,
 		analytics_engine_datasets: configParam.analytics_engine_datasets,
 		browser: configParam.browser,
 		ai: args.ai || configParam.ai,
@@ -1007,6 +665,9 @@ export function getBindings(
 			? { binding: configParam.assets?.binding }
 			: undefined,
 		unsafe_hello_world: configParam.unsafe_hello_world,
+		ratelimits: configParam.ratelimits,
+		worker_loaders: configParam.worker_loaders,
+		media: configParam.media,
 	};
 
 	return bindings;

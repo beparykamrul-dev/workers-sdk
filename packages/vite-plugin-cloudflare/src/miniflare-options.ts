@@ -4,6 +4,10 @@ import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+	generateContainerBuildId,
+	resolveDockerHost,
+} from "@cloudflare/containers-shared";
+import {
 	getDefaultDevRegistryPath,
 	kCurrentWorker,
 	kUnsafeEphemeralUniqueKey,
@@ -15,20 +19,19 @@ import colors from "picocolors";
 import { globSync } from "tinyglobby";
 import * as vite from "vite";
 import {
-	experimental_maybeStartOrUpdateRemoteProxySession,
+	maybeStartOrUpdateRemoteProxySession,
 	unstable_convertConfigBindingsToStartWorkerBindings,
 	unstable_getMiniflareWorkerOptions,
 } from "wrangler";
 import { getAssetsConfig } from "./asset-config";
 import {
 	ASSET_WORKER_NAME,
-	ASSET_WORKERS_COMPATIBILITY_DATE,
 	kRequestType,
-	PUBLIC_DIR_PREFIX,
 	ROUTER_WORKER_NAME,
 	VITE_PROXY_WORKER_NAME,
 } from "./constants";
-import { additionalModuleRE } from "./shared";
+import { getContainerOptions, getDockerPath } from "./containers";
+import { additionalModuleRE } from "./plugins/additional-modules";
 import { withTrailingSlash } from "./utils";
 import type { CloudflareDevEnvironment } from "./cloudflare-environment";
 import type {
@@ -38,13 +41,21 @@ import type {
 	WorkerConfig,
 	WorkersResolvedConfig,
 } from "./plugin-config";
-import type { MiniflareOptions, WorkerOptions } from "miniflare";
+import type {
+	MiniflareOptions,
+	WorkerdStructuredLog,
+	WorkerOptions,
+} from "miniflare";
 import type { FetchFunctionOptions } from "vite/module-runner";
 import type {
-	Experimental_RemoteProxySession,
+	Binding,
+	RemoteProxySession,
 	SourcelessWorkerOptions,
-	Unstable_Binding,
 } from "wrangler";
+
+const INTERNAL_WORKERS_COMPATIBILITY_DATE = "2024-10-04";
+// Used to mark HTML assets as being in the public directory so that they can be resolved from their root relative paths
+const PUBLIC_DIR_PREFIX = "/__vite_public_dir__";
 
 function getPersistenceRoot(
 	root: string,
@@ -173,11 +184,11 @@ function getWorkerToWorkflowEntrypointClassNamesMap(
 // to paths ensures correct names. This requires us to specify `contents` in
 // the miniflare module definitions though, as the new paths don't exist.
 const miniflareModulesRoot = process.platform === "win32" ? "Z:\\" : "/";
-const ROUTER_WORKER_PATH = "./asset-workers/router-worker.js";
-const ASSET_WORKER_PATH = "./asset-workers/asset-worker.js";
+const ROUTER_WORKER_PATH = "./workers/router-worker.js";
+const ASSET_WORKER_PATH = "./workers/asset-worker.js";
+const VITE_PROXY_WORKER_PATH = "./workers/vite-proxy-worker.js";
+const RUNNER_PATH = "./workers/runner-worker.js";
 const WRAPPER_PATH = "__VITE_WORKER_ENTRY__";
-const RUNNER_PATH = "./runner-worker/index.js";
-const VITE_PROXY_WORKER_PATH = "./vite-proxy-worker/index.js";
 
 export function getEntryWorkerConfig(
 	resolvedPluginConfig: AssetsOnlyResolvedConfig | WorkersResolvedConfig
@@ -230,8 +241,8 @@ function logUnknownTails(
 const remoteProxySessionsDataMap = new Map<
 	string,
 	{
-		session: Experimental_RemoteProxySession;
-		remoteBindings: Record<string, Unstable_Binding>;
+		session: RemoteProxySession;
+		remoteBindings: Record<string, Binding>;
 	} | null
 >();
 
@@ -240,13 +251,14 @@ export async function getDevMiniflareOptions(config: {
 	viteDevServer: vite.ViteDevServer;
 	inspectorPort: number | false;
 	containerBuildId?: string;
-}): Promise<MiniflareOptions> {
-	const {
-		resolvedPluginConfig,
-		viteDevServer,
-		inspectorPort,
-		containerBuildId,
-	} = config;
+}): Promise<{
+	config: Extract<MiniflareOptions, { workers: WorkerOptions[] }>;
+	allContainerOptions: Map<
+		string,
+		NonNullable<ReturnType<typeof getContainerOptions>>[number]
+	>;
+}> {
+	const { resolvedPluginConfig, viteDevServer, inspectorPort } = config;
 	const resolvedViteConfig = viteDevServer.config;
 	const entryWorkerConfig = getEntryWorkerConfig(resolvedPluginConfig);
 
@@ -259,7 +271,7 @@ export async function getDevMiniflareOptions(config: {
 	const assetWorkers: Array<WorkerOptions> = [
 		{
 			name: ROUTER_WORKER_NAME,
-			compatibilityDate: ASSET_WORKERS_COMPATIBILITY_DATE,
+			compatibilityDate: INTERNAL_WORKERS_COMPATIBILITY_DATE,
 			modulesRoot: miniflareModulesRoot,
 			modules: [
 				{
@@ -282,7 +294,7 @@ export async function getDevMiniflareOptions(config: {
 		},
 		{
 			name: ASSET_WORKER_NAME,
-			compatibilityDate: ASSET_WORKERS_COMPATIBILITY_DATE,
+			compatibilityDate: INTERNAL_WORKERS_COMPATIBILITY_DATE,
 			modulesRoot: miniflareModulesRoot,
 			modules: [
 				{
@@ -360,7 +372,7 @@ export async function getDevMiniflareOptions(config: {
 		},
 		{
 			name: VITE_PROXY_WORKER_NAME,
-			compatibilityDate: ASSET_WORKERS_COMPATIBILITY_DATE,
+			compatibilityDate: INTERNAL_WORKERS_COMPATIBILITY_DATE,
 			modulesRoot: miniflareModulesRoot,
 			modules: [
 				{
@@ -382,6 +394,11 @@ export async function getDevMiniflareOptions(config: {
 		},
 	];
 
+	let allContainerOptions = new Map<
+		string,
+		NonNullable<ReturnType<typeof getContainerOptions>>[number]
+	>();
+
 	const workersFromConfig =
 		resolvedPluginConfig.type === "workers"
 			? await Promise.all(
@@ -396,22 +413,40 @@ export async function getDevMiniflareOptions(config: {
 								? remoteProxySessionsDataMap.get(workerConfig.configPath)
 								: undefined;
 
-							const remoteProxySessionData = resolvedPluginConfig.experimental
-								.remoteBindings
-								? await experimental_maybeStartOrUpdateRemoteProxySession(
-										{
-											name: workerConfig.name,
-											bindings: bindings ?? {},
-										},
-										preExistingRemoteProxySession ?? null
-									)
-								: undefined;
+							const remoteProxySessionData =
+								await maybeStartOrUpdateRemoteProxySession(
+									{
+										name: workerConfig.name,
+										bindings: bindings ?? {},
+									},
+									preExistingRemoteProxySession ?? null
+								);
 
 							if (workerConfig.configPath && remoteProxySessionData) {
 								remoteProxySessionsDataMap.set(
 									workerConfig.configPath,
 									remoteProxySessionData
 								);
+							}
+
+							let containerBuildId: string | undefined;
+							if (
+								workerConfig.containers?.length &&
+								workerConfig.dev.enable_containers
+							) {
+								const dockerPath = getDockerPath();
+								workerConfig.dev.container_engine =
+									resolveDockerHost(dockerPath);
+								containerBuildId = generateContainerBuildId();
+
+								const options = await getContainerOptions({
+									containersConfig: workerConfig.containers,
+									containerBuildId,
+									configPath: workerConfig.configPath,
+								});
+								for (const option of options ?? []) {
+									allContainerOptions.set(option.image_tag, option);
+								}
 							}
 
 							const miniflareWorkerOptions = unstable_getMiniflareWorkerOptions(
@@ -424,8 +459,7 @@ export async function getDevMiniflareOptions(config: {
 									remoteProxyConnectionString:
 										remoteProxySessionData?.session
 											?.remoteProxyConnectionString,
-									remoteBindingsEnabled:
-										resolvedPluginConfig.experimental.remoteBindings,
+
 									containerBuildId,
 								}
 							);
@@ -528,153 +562,151 @@ export async function getDevMiniflareOptions(config: {
 	const logger = new ViteMiniflareLogger(resolvedViteConfig);
 
 	return {
-		log: logger,
-		logRequests: false,
-		inspectorPort: inspectorPort === false ? undefined : inspectorPort,
-		unsafeInspectorProxy: inspectorPort !== false,
-		unsafeDevRegistryPath: getDefaultDevRegistryPath(),
-		unsafeTriggerHandlers: true,
-		handleRuntimeStdio(stdout, stderr) {
-			const decoder = new TextDecoder();
-			stdout.forEach((data) => logger.info(decoder.decode(data)));
-			stderr.forEach((error) =>
-				logger.logWithLevel(LogLevel.ERROR, decoder.decode(error))
-			);
+		config: {
+			log: logger,
+			logRequests: false,
+			inspectorPort: inspectorPort === false ? undefined : inspectorPort,
+			unsafeDevRegistryPath: getDefaultDevRegistryPath(),
+			unsafeTriggerHandlers: true,
+			handleStructuredLogs: getStructuredLogsLogger(logger),
+			defaultPersistRoot: getPersistenceRoot(
+				resolvedViteConfig.root,
+				resolvedPluginConfig.persistState
+			),
+			workers: [
+				...assetWorkers,
+				...externalWorkers,
+				...userWorkers.map((workerOptions) => {
+					const wrappers = [
+						`import { createWorkerEntrypointWrapper, createDurableObjectWrapper, createWorkflowEntrypointWrapper } from '${RUNNER_PATH}';`,
+						`export { __VITE_RUNNER_OBJECT__ } from '${RUNNER_PATH}';`,
+						`export default createWorkerEntrypointWrapper('default');`,
+					];
+
+					const workerEntrypointNames = workerToWorkerEntrypointNamesMap.get(
+						workerOptions.name
+					);
+					assert(
+						workerEntrypointNames,
+						`WorkerEntrypoint names not found for worker ${workerOptions.name}`
+					);
+
+					for (const entrypointName of [...workerEntrypointNames].sort()) {
+						wrappers.push(
+							`export const ${entrypointName} = createWorkerEntrypointWrapper('${entrypointName}');`
+						);
+					}
+
+					const durableObjectClassNames =
+						workerToDurableObjectClassNamesMap.get(workerOptions.name);
+					assert(
+						durableObjectClassNames,
+						`DurableObject class names not found for worker ${workerOptions.name}`
+					);
+
+					for (const className of [...durableObjectClassNames].sort()) {
+						wrappers.push(
+							`export const ${className} = createDurableObjectWrapper('${className}');`
+						);
+					}
+
+					const workflowEntrypointClassNames =
+						workerToWorkflowEntrypointClassNamesMap.get(workerOptions.name);
+					assert(
+						workflowEntrypointClassNames,
+						`WorkflowEntrypoint class names not found for worker: ${workerOptions.name}`
+					);
+
+					for (const className of [...workflowEntrypointClassNames].sort()) {
+						wrappers.push(
+							`export const ${className} = createWorkflowEntrypointWrapper('${className}');`
+						);
+					}
+
+					logUnknownTails(
+						workerOptions.tails,
+						userWorkers,
+						viteDevServer.config.logger.warn
+					);
+
+					return {
+						...workerOptions,
+						durableObjects: {
+							...workerOptions.durableObjects,
+							__VITE_RUNNER_OBJECT__: {
+								className: "__VITE_RUNNER_OBJECT__",
+								unsafeUniqueKey: kUnsafeEphemeralUniqueKey,
+								unsafePreventEviction: true,
+							},
+						},
+						modules: [
+							{
+								type: "ESModule",
+								path: path.join(miniflareModulesRoot, WRAPPER_PATH),
+								contents: wrappers.join("\n"),
+							},
+							{
+								type: "ESModule",
+								path: path.join(miniflareModulesRoot, RUNNER_PATH),
+								contents: fs.readFileSync(
+									fileURLToPath(new URL(RUNNER_PATH, import.meta.url))
+								),
+							},
+						],
+						unsafeUseModuleFallbackService: true,
+					} satisfies WorkerOptions;
+				}),
+			],
+			async unsafeModuleFallbackService(request) {
+				const url = new URL(request.url);
+				const rawSpecifier = url.searchParams.get("rawSpecifier");
+				assert(
+					rawSpecifier,
+					`Unexpected error: no specifier in request to module fallback service.`
+				);
+
+				const match = additionalModuleRE.exec(rawSpecifier);
+				assert(
+					match,
+					`Unexpected error: no match for module: ${rawSpecifier}.`
+				);
+				const [full, moduleType, modulePath] = match;
+				assert(
+					moduleType,
+					`Unexpected error: module type not found in reference: ${full}.`
+				);
+				assert(
+					modulePath,
+					`Unexpected error: module path not found in reference: ${full}.`
+				);
+
+				let contents: Buffer;
+
+				try {
+					contents = await fsp.readFile(modulePath);
+				} catch (error) {
+					throw new Error(
+						`Import "${modulePath}" not found. Does the file exist?`
+					);
+				}
+
+				switch (moduleType) {
+					case "CompiledWasm": {
+						return MiniflareResponse.json({ wasm: Array.from(contents) });
+					}
+					case "Data": {
+						return MiniflareResponse.json({ data: Array.from(contents) });
+					}
+					case "Text": {
+						return MiniflareResponse.json({ text: contents.toString() });
+					}
+					default: {
+						return MiniflareResponse.error();
+					}
+				}
+			},
 		},
-		defaultPersistRoot: getPersistenceRoot(
-			resolvedViteConfig.root,
-			resolvedPluginConfig.persistState
-		),
-		workers: [
-			...assetWorkers,
-			...externalWorkers,
-			...userWorkers.map((workerOptions) => {
-				const wrappers = [
-					`import { createWorkerEntrypointWrapper, createDurableObjectWrapper, createWorkflowEntrypointWrapper } from '${RUNNER_PATH}';`,
-					`export { __VITE_RUNNER_OBJECT__ } from '${RUNNER_PATH}';`,
-					`export default createWorkerEntrypointWrapper('default');`,
-				];
-
-				const workerEntrypointNames = workerToWorkerEntrypointNamesMap.get(
-					workerOptions.name
-				);
-				assert(
-					workerEntrypointNames,
-					`WorkerEntrypoint names not found for worker ${workerOptions.name}`
-				);
-
-				for (const entrypointName of [...workerEntrypointNames].sort()) {
-					wrappers.push(
-						`export const ${entrypointName} = createWorkerEntrypointWrapper('${entrypointName}');`
-					);
-				}
-
-				const durableObjectClassNames = workerToDurableObjectClassNamesMap.get(
-					workerOptions.name
-				);
-				assert(
-					durableObjectClassNames,
-					`DurableObject class names not found for worker ${workerOptions.name}`
-				);
-
-				for (const className of [...durableObjectClassNames].sort()) {
-					wrappers.push(
-						`export const ${className} = createDurableObjectWrapper('${className}');`
-					);
-				}
-
-				const workflowEntrypointClassNames =
-					workerToWorkflowEntrypointClassNamesMap.get(workerOptions.name);
-				assert(
-					workflowEntrypointClassNames,
-					`WorkflowEntrypoint class names not found for worker: ${workerOptions.name}`
-				);
-
-				for (const className of [...workflowEntrypointClassNames].sort()) {
-					wrappers.push(
-						`export const ${className} = createWorkflowEntrypointWrapper('${className}');`
-					);
-				}
-
-				logUnknownTails(
-					workerOptions.tails,
-					userWorkers,
-					viteDevServer.config.logger.warn
-				);
-
-				return {
-					...workerOptions,
-					durableObjects: {
-						...workerOptions.durableObjects,
-						__VITE_RUNNER_OBJECT__: {
-							className: "__VITE_RUNNER_OBJECT__",
-							unsafeUniqueKey: kUnsafeEphemeralUniqueKey,
-							unsafePreventEviction: true,
-						},
-					},
-					modules: [
-						{
-							type: "ESModule",
-							path: path.join(miniflareModulesRoot, WRAPPER_PATH),
-							contents: wrappers.join("\n"),
-						},
-						{
-							type: "ESModule",
-							path: path.join(miniflareModulesRoot, RUNNER_PATH),
-							contents: fs.readFileSync(
-								fileURLToPath(new URL(RUNNER_PATH, import.meta.url))
-							),
-						},
-					],
-					unsafeUseModuleFallbackService: true,
-				} satisfies WorkerOptions;
-			}),
-		],
-		async unsafeModuleFallbackService(request) {
-			const url = new URL(request.url);
-			const rawSpecifier = url.searchParams.get("rawSpecifier");
-			assert(
-				rawSpecifier,
-				`Unexpected error: no specifier in request to module fallback service.`
-			);
-
-			const match = additionalModuleRE.exec(rawSpecifier);
-			assert(match, `Unexpected error: no match for module: ${rawSpecifier}.`);
-			const [full, moduleType, modulePath] = match;
-			assert(
-				moduleType,
-				`Unexpected error: module type not found in reference: ${full}.`
-			);
-			assert(
-				modulePath,
-				`Unexpected error: module path not found in reference: ${full}.`
-			);
-
-			let contents: Buffer;
-
-			try {
-				contents = await fsp.readFile(modulePath);
-			} catch (error) {
-				throw new Error(
-					`Import "${modulePath}" not found. Does the file exist?`
-				);
-			}
-
-			switch (moduleType) {
-				case "CompiledWasm": {
-					return MiniflareResponse.json({ wasm: Array.from(contents) });
-				}
-				case "Data": {
-					return MiniflareResponse.json({ data: Array.from(contents) });
-				}
-				case "Text": {
-					return MiniflareResponse.json({ text: contents.toString() });
-				}
-				default: {
-					return MiniflareResponse.error();
-				}
-			}
-		},
+		allContainerOptions,
 	};
 }
 
@@ -707,15 +739,21 @@ export async function getPreviewMiniflareOptions(config: {
 	resolvedPluginConfig: PreviewResolvedConfig;
 	vitePreviewServer: vite.PreviewServer;
 	inspectorPort: number | false;
-	containerBuildId?: string;
-}): Promise<MiniflareOptions> {
-	const {
-		resolvedPluginConfig,
-		vitePreviewServer,
-		inspectorPort,
-		containerBuildId,
-	} = config;
+}): Promise<{
+	config: Extract<MiniflareOptions, { workers: WorkerOptions[] }>;
+	allContainerOptions: Map<
+		string,
+		NonNullable<ReturnType<typeof getContainerOptions>>[number]
+	>;
+}> {
+	const { resolvedPluginConfig, vitePreviewServer, inspectorPort } = config;
 	const resolvedViteConfig = vitePreviewServer.config;
+
+	let allContainerOptions = new Map<
+		string,
+		NonNullable<ReturnType<typeof getContainerOptions>>[number]
+	>();
+
 	const workers: Array<WorkerOptions> = (
 		await Promise.all(
 			resolvedPluginConfig.workers.map(async (workerConfig, i) => {
@@ -726,16 +764,14 @@ export async function getPreviewMiniflareOptions(config: {
 					? remoteProxySessionsDataMap.get(workerConfig.configPath)
 					: undefined;
 
-				const remoteProxySessionData = resolvedPluginConfig.experimental
-					.remoteBindings
-					? await experimental_maybeStartOrUpdateRemoteProxySession(
-							{
-								name: workerConfig.name,
-								bindings: bindings ?? {},
-							},
-							preExistingRemoteProxySessionData ?? null
-						)
-					: undefined;
+				const remoteProxySessionData =
+					await maybeStartOrUpdateRemoteProxySession(
+						{
+							name: workerConfig.name,
+							bindings: bindings ?? {},
+						},
+						preExistingRemoteProxySessionData ?? null
+					);
 
 				if (workerConfig.configPath && remoteProxySessionData) {
 					remoteProxySessionsDataMap.set(
@@ -744,14 +780,32 @@ export async function getPreviewMiniflareOptions(config: {
 					);
 				}
 
+				let containerBuildId: string | undefined;
+				if (
+					workerConfig.containers?.length &&
+					workerConfig.dev.enable_containers
+				) {
+					const dockerPath = getDockerPath();
+					workerConfig.dev.container_engine = resolveDockerHost(dockerPath);
+					containerBuildId = generateContainerBuildId();
+
+					const options = await getContainerOptions({
+						containersConfig: workerConfig.containers,
+						containerBuildId,
+						configPath: workerConfig.configPath,
+					});
+					for (const option of options ?? []) {
+						allContainerOptions.set(option.image_tag, option);
+					}
+				}
+
 				const miniflareWorkerOptions = unstable_getMiniflareWorkerOptions(
 					workerConfig,
 					undefined,
 					{
 						remoteProxyConnectionString:
 							remoteProxySessionData?.session?.remoteProxyConnectionString,
-						remoteBindingsEnabled:
-							resolvedPluginConfig.experimental.remoteBindings,
+
 						containerBuildId,
 					}
 				);
@@ -789,23 +843,19 @@ export async function getPreviewMiniflareOptions(config: {
 	const logger = new ViteMiniflareLogger(resolvedViteConfig);
 
 	return {
-		log: logger,
-		inspectorPort: inspectorPort === false ? undefined : inspectorPort,
-		unsafeInspectorProxy: inspectorPort !== false,
-		unsafeDevRegistryPath: getDefaultDevRegistryPath(),
-		unsafeTriggerHandlers: true,
-		handleRuntimeStdio(stdout, stderr) {
-			const decoder = new TextDecoder();
-			stdout.forEach((data) => logger.info(decoder.decode(data)));
-			stderr.forEach((error) =>
-				logger.logWithLevel(LogLevel.ERROR, decoder.decode(error))
-			);
+		config: {
+			log: logger,
+			inspectorPort: inspectorPort === false ? undefined : inspectorPort,
+			unsafeDevRegistryPath: getDefaultDevRegistryPath(),
+			unsafeTriggerHandlers: true,
+			handleStructuredLogs: getStructuredLogsLogger(logger),
+			defaultPersistRoot: getPersistenceRoot(
+				resolvedViteConfig.root,
+				resolvedPluginConfig.persistState
+			),
+			workers,
 		},
-		defaultPersistRoot: getPersistenceRoot(
-			resolvedViteConfig.root,
-			resolvedPluginConfig.persistState
-		),
-		workers,
+		allContainerOptions,
 	};
 }
 
@@ -848,4 +898,24 @@ function miniflareLogLevelFromViteLogLevel(
 		case "silent":
 			return LogLevel.NONE;
 	}
+}
+
+/**
+ * Generates a log handler to be passed as the `handleStructuredLogs` option to miniflare
+ *
+ * @param logger the vite logger to use
+ * @returns the log handler to pass to miniflare
+ */
+function getStructuredLogsLogger(logger: Log) {
+	return ({ level, message }: WorkerdStructuredLog) => {
+		if (level === "warn") {
+			return logger.warn(message);
+		}
+
+		if (level === "error") {
+			return logger.logWithLevel(LogLevel.ERROR, message);
+		}
+
+		return logger.info(message);
+	};
 }

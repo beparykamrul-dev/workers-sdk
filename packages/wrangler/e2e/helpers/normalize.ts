@@ -1,4 +1,6 @@
 import stripAnsi from "strip-ansi";
+import { expect } from "vitest";
+import { CLOUDFLARE_ACCOUNT_ID } from "./account-id";
 
 export function normalizeOutput(
 	stdout: string,
@@ -13,6 +15,7 @@ export function normalizeOutput(
 		removeUUID,
 		removeBinding,
 		removeKVId,
+		normalizeTempResourceName,
 		normalizeErrorMarkers,
 		replaceByte,
 		stripTrailingWhitespace,
@@ -26,6 +29,8 @@ export function normalizeOutput(
 		normalizeDebugLogFilepath,
 		removeLocalPort,
 		removeZeroWidthSpaces,
+		normalizeAuthor,
+		normalizeAccountId,
 	];
 	for (const f of functions) {
 		stdout = f(stdout);
@@ -61,8 +66,15 @@ function removeWorkersDev(str: string) {
 
 function removeTimestamp(str: string) {
 	return str
-		.replace(/\d\d\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+?Z/g, "TIMESTAMP")
-		.replace(/\d\d:\d\d:\d\d/g, "TIMESTAMP");
+		.replaceAll(/\d\d\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+?Z/g, "TIMESTAMP")
+		.replaceAll(/\d\d:\d\d:\d\d/g, "TIMESTAMP");
+}
+
+function normalizeTempResourceName(str: string) {
+	return str.replace(
+		/tmp[-_]e2e[-_](\d{4}[-_]\d{2}[-_]\d{2})[-_](\w+)[-_]([a-z0-9-]+)/g,
+		"tmp-e2e-$1-$2-00000000-0000-0000-0000-000000000000"
+	);
 }
 
 function removeUUID(str: string) {
@@ -71,6 +83,7 @@ function removeUUID(str: string) {
 		"00000000-0000-0000-0000-000000000000"
 	);
 }
+
 function removeBinding(str: string) {
 	return str.replace(
 		/\w{8}_\w{4}_\w{4}_\w{4}_\w{12}/g,
@@ -193,4 +206,54 @@ function removeStandardPricingWarning(stdout: string): string {
 
 function removeZeroWidthSpaces(stdout: string) {
 	return stdout.replaceAll(/\u200a|\u200b/g, " ");
+}
+
+function normalizeAuthor(stdout: string) {
+	return stdout.replaceAll(/^Author:.*$/gm, "Author:      person@example.com");
+}
+
+function normalizeAccountId(stdout: string) {
+	return CLOUDFLARE_ACCOUNT_ID
+		? stdout.replaceAll(CLOUDFLARE_ACCOUNT_ID, "CLOUDFLARE_ACCOUNT_ID")
+		: stdout;
+}
+
+/**
+ * Checks the logs that are output during asset upload to ensure they are correct.
+ *
+ * @param output The output from the `wrangler deploy` command.
+ * @param files An array of file paths that should be uploaded.
+ * @param includeDebug Whether to check for debug logs as well. Default is false.
+ */
+export function validateAssetUploadLogs(
+	output: { stdout: string },
+	files: string[],
+	{ includeDebug = false } = {}
+) {
+	const normalizedStdout = normalizeOutput(output.stdout);
+	const plural = files.length === 1 ? "" : "s";
+
+	expect(normalizedStdout).toContain(`🌀 Building list of assets...`);
+	expect(normalizedStdout).toMatch(
+		/✨ Read \d+ files? from the assets directory \/tmpdir/
+	);
+
+	expect(normalizedStdout).toContain("🌀 Starting asset upload...");
+	expect(normalizedStdout).toContain(
+		`🌀 Found ${files.length} new or modified static asset${plural} to upload. Proceeding with upload...`
+	);
+
+	// We can't guarantee that the files will be uploaded one at a time
+	expect(normalizedStdout).toMatch(
+		new RegExp(`Uploaded \\d+ of ${files.length} asset${plural}`)
+	);
+	if (includeDebug) {
+		for (let i = 1; i <= files.length; i++) {
+			expect(normalizedStdout).toContain(`✨ ${files[i - 1]}`);
+		}
+	}
+
+	expect(normalizedStdout).toContain(
+		`✨ Success! Uploaded ${files.length} file${plural} (TIMINGS)`
+	);
 }

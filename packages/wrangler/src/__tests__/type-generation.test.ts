@@ -132,7 +132,29 @@ const bindingsConfigMock: Omit<
 			},
 		],
 	},
-	workflows: [],
+	migrations: [
+		{
+			tag: "v1",
+			new_classes: ["RandomDo"],
+		},
+		{
+			tag: "v2",
+			new_sqlite_classes: ["DurableReexport"],
+			renamed_classes: [
+				{
+					from: "RandomDo",
+					to: "DurableDirect",
+				},
+			],
+		},
+	],
+	workflows: [
+		{
+			name: "workflows",
+			binding: "MY_WORKFLOW",
+			class_name: "MyWorkflow",
+		},
+	],
 	containers: undefined,
 	r2_buckets: [
 		{
@@ -197,6 +219,9 @@ const bindingsConfigMock: Omit<
 	images: {
 		binding: "IMAGES_BINDING",
 	},
+	media: {
+		binding: "MEDIA_BINDING",
+	},
 	version_metadata: {
 		binding: "VERSION_METADATA_BINDING",
 	},
@@ -237,6 +262,27 @@ const bindingsConfigMock: Omit<
 		binding: "ASSETS_BINDING",
 		directory: "/assets",
 	},
+	ratelimits: [
+		{
+			name: "RATE_LIMITER",
+			namespace_id: "1001",
+			simple: {
+				limit: 5,
+				period: 60,
+			},
+		},
+	],
+	worker_loaders: [
+		{
+			binding: "WORKER_LOADER_BINDING",
+		},
+	],
+	vpc_services: [
+		{
+			binding: "VPC_SERVICE_BINDING",
+			service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+		},
+	],
 };
 
 describe("generate types", () => {
@@ -344,7 +390,10 @@ describe("generate types", () => {
 			outFile: "worker-configuration.d.ts",
 		});
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -364,6 +413,9 @@ describe("generate types", () => {
 			https://developers.cloudflare.com/workers/languages/typescript/#generate-types
 			📣 Remember to rerun 'wrangler types' after you change your wrangler.json file.
 
+
+			 ⛅️ wrangler x.x.x
+			──────────────────
 			Generating project types...
 
 			declare namespace Cloudflare {
@@ -384,6 +436,9 @@ describe("generate types", () => {
 			https://developers.cloudflare.com/workers/languages/typescript/#generate-types
 			📣 Remember to rerun 'wrangler types' after you change your wrangler.json file.
 
+
+			 ⛅️ wrangler x.x.x
+			──────────────────
 			Generating project types...
 
 			declare namespace Cloudflare {
@@ -410,12 +465,17 @@ describe("generate types", () => {
 	it("should log the interface type generated and declare modules", async () => {
 		fs.writeFileSync(
 			"./index.ts",
-			`import { DurableObject } from 'cloudflare:workers';
+			`import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 				export default { async fetch () {} };
 				export class DurableDirect extends DurableObject {}
 				export { DurableReexport } from './durable-2.js';
 				// This should not be picked up, because it's external:
-				export class DurableExternal extends DurableObject {}`
+				export class DurableExternal extends DurableObject {}
+
+			type Params = { email: string; metadata: Record<string, string> };
+			export class MyWorkflow extends WorkflowEntrypoint<Env, Params> {
+				async run(event: WorkflowEvent<Params>, step: WorkflowStep) { }
+			}`
 		);
 		fs.writeFileSync(
 			"./wrangler.jsonc",
@@ -431,9 +491,16 @@ describe("generate types", () => {
 
 		await runWrangler("types --include-runtime=false");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
+				interface GlobalProps {
+					mainModule: typeof import(\\"./index\\");
+					durableNamespaces: \\"DurableDirect\\" | \\"DurableReexport\\";
+				}
 				interface Env {
 					TEST_KV_NAMESPACE: KVNamespace;
 					SOMETHING: \\"asdasdfasdf\\";
@@ -449,6 +516,8 @@ describe("generate types", () => {
 					D1_TESTING_SOMETHING: D1Database;
 					SECRET: SecretsStoreSecret;
 					HELLO_WORLD: HelloWorldBinding;
+					RATE_LIMITER: RateLimit;
+					WORKER_LOADER_BINDING: WorkerLoader;
 					SERVICE_BINDING: Fetcher /* service_name */;
 					OTHER_SERVICE_BINDING: Service /* entrypoint FakeEntrypoint from service_name_2 */;
 					OTHER_SERVICE_BINDING_ENTRYPOINT: Service /* entrypoint RealEntrypoint from service_name_2 */;
@@ -465,12 +534,15 @@ describe("generate types", () => {
 					SEND_EMAIL_BINDING: SendEmail;
 					VECTORIZE_BINDING: VectorizeIndex;
 					HYPERDRIVE_BINDING: Hyperdrive;
+					VPC_SERVICE_BINDING: Fetcher;
 					MTLS_BINDING: Fetcher;
 					BROWSER_BINDING: Fetcher;
 					AI_BINDING: Ai;
 					IMAGES_BINDING: ImagesBinding;
+					MEDIA_BINDING: MediaBinding;
 					VERSION_METADATA_BINDING: WorkerVersionMetadata;
 					ASSETS_BINDING: Fetcher;
+					MY_WORKFLOW: Workflow<Parameters<import(\\"./index\\").MyWorkflow['run']>[0]['payload']>;
 					PIPELINE: import(\\"cloudflare:pipelines\\").Pipeline<import(\\"cloudflare:pipelines\\").PipelineRecord>;
 				}
 			}
@@ -498,12 +570,17 @@ describe("generate types", () => {
 	it("should include stringified process.env types for vars, secrets, and json", async () => {
 		fs.writeFileSync(
 			"./index.ts",
-			`import { DurableObject } from 'cloudflare:workers';
+			`import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 				export default { async fetch () {} };
 				export class DurableDirect extends DurableObject {}
 				export { DurableReexport } from './durable-2.js';
 				// This should not be picked up, because it's external:
-				export class DurableExternal extends DurableObject {}`
+				export class DurableExternal extends DurableObject {}
+
+			type Params = { email: string; metadata: Record<string, string> };
+			export class MyWorkflow extends WorkflowEntrypoint<Env, Params> {
+				async run(event: WorkflowEvent<Params>, step: WorkflowStep) { }
+			}`
 		);
 		fs.writeFileSync(
 			"./wrangler.jsonc",
@@ -524,9 +601,16 @@ describe("generate types", () => {
 
 		await runWrangler("types --include-runtime=false");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
+				interface GlobalProps {
+					mainModule: typeof import(\\"./index\\");
+					durableNamespaces: \\"DurableDirect\\" | \\"DurableReexport\\";
+				}
 				interface Env {
 					TEST_KV_NAMESPACE: KVNamespace;
 					SOMETHING: \\"asdasdfasdf\\";
@@ -543,6 +627,8 @@ describe("generate types", () => {
 					D1_TESTING_SOMETHING: D1Database;
 					SECRET: SecretsStoreSecret;
 					HELLO_WORLD: HelloWorldBinding;
+					RATE_LIMITER: RateLimit;
+					WORKER_LOADER_BINDING: WorkerLoader;
 					SERVICE_BINDING: Fetcher /* service_name */;
 					OTHER_SERVICE_BINDING: Service /* entrypoint FakeEntrypoint from service_name_2 */;
 					OTHER_SERVICE_BINDING_ENTRYPOINT: Service /* entrypoint RealEntrypoint from service_name_2 */;
@@ -559,12 +645,15 @@ describe("generate types", () => {
 					SEND_EMAIL_BINDING: SendEmail;
 					VECTORIZE_BINDING: VectorizeIndex;
 					HYPERDRIVE_BINDING: Hyperdrive;
+					VPC_SERVICE_BINDING: Fetcher;
 					MTLS_BINDING: Fetcher;
 					BROWSER_BINDING: Fetcher;
 					AI_BINDING: Ai;
 					IMAGES_BINDING: ImagesBinding;
+					MEDIA_BINDING: MediaBinding;
 					VERSION_METADATA_BINDING: WorkerVersionMetadata;
 					ASSETS_BINDING: Fetcher;
+					MY_WORKFLOW: Workflow<Parameters<import(\\"./index\\").MyWorkflow['run']>[0]['payload']>;
 					PIPELINE: import(\\"cloudflare:pipelines\\").Pipeline<import(\\"cloudflare:pipelines\\").PipelineRecord>;
 				}
 			}
@@ -600,9 +689,14 @@ describe("generate types", () => {
 
 		fs.writeFileSync(
 			"./a/index.ts",
-			`import { DurableObject } from 'cloudflare:workers';
+			`import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 				export default { async fetch () {} };
-				export class DurableDirect extends DurableObject {}`
+				export class DurableDirect extends DurableObject {}
+
+			type Params = { email: string; metadata: Record<string, string> };
+			export class MyWorkflow extends WorkflowEntrypoint<Env, Params> {
+				async run(event: WorkflowEvent<Params>, step: WorkflowStep) { }
+			}`
 		);
 		fs.writeFileSync(
 			"./a/wrangler.jsonc",
@@ -680,11 +774,18 @@ describe("generate types", () => {
 			"types --include-runtime=false -c a/wrangler.jsonc -c b/wrangler.jsonc -c c/wrangler.jsonc --path a/worker-configuration.d.ts"
 		);
 		expect(std.out).toMatchInlineSnapshot(`
-			"- Found Worker 'service_name' at 'b/index.ts' (b/wrangler.jsonc)
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			- Found Worker 'service_name' at 'b/index.ts' (b/wrangler.jsonc)
 			- Found Worker 'service_name_2' at 'c/index.ts' (c/wrangler.jsonc)
 			Generating project types...
 
 			declare namespace Cloudflare {
+				interface GlobalProps {
+					mainModule: typeof import(\\"./index\\");
+					durableNamespaces: \\"DurableDirect\\" | \\"DurableReexport\\";
+				}
 				interface Env {
 					TEST_KV_NAMESPACE: KVNamespace;
 					SOMETHING: \\"asdasdfasdf\\";
@@ -701,6 +802,8 @@ describe("generate types", () => {
 					D1_TESTING_SOMETHING: D1Database;
 					SECRET: SecretsStoreSecret;
 					HELLO_WORLD: HelloWorldBinding;
+					RATE_LIMITER: RateLimit;
+					WORKER_LOADER_BINDING: WorkerLoader;
 					SERVICE_BINDING: Service<typeof import(\\"../b/index\\").default>;
 					OTHER_SERVICE_BINDING: Service /* entrypoint FakeEntrypoint from service_name_2 */;
 					OTHER_SERVICE_BINDING_ENTRYPOINT: Service<typeof import(\\"../c/index\\").RealEntrypoint>;
@@ -717,12 +820,15 @@ describe("generate types", () => {
 					SEND_EMAIL_BINDING: SendEmail;
 					VECTORIZE_BINDING: VectorizeIndex;
 					HYPERDRIVE_BINDING: Hyperdrive;
+					VPC_SERVICE_BINDING: Fetcher;
 					MTLS_BINDING: Fetcher;
 					BROWSER_BINDING: Fetcher;
 					AI_BINDING: Ai;
 					IMAGES_BINDING: ImagesBinding;
+					MEDIA_BINDING: MediaBinding;
 					VERSION_METADATA_BINDING: WorkerVersionMetadata;
 					ASSETS_BINDING: Fetcher;
+					MY_WORKFLOW: Workflow<Parameters<import(\\"./index\\").MyWorkflow['run']>[0]['payload']>;
 					PIPELINE: import(\\"cloudflare:pipelines\\").Pipeline<import(\\"cloudflare:pipelines\\").PipelineRecord>;
 				}
 			}
@@ -771,9 +877,12 @@ describe("generate types", () => {
 		expect(fs.readFileSync("./worker-configuration.d.ts", "utf-8"))
 			.toMatchInlineSnapshot(`
 				"/* eslint-disable */
-				// Generated by Wrangler by running \`wrangler\` (hash: 9dfd5cc18984b8cc3421a9e726587833)
+				// Generated by Wrangler by running \`wrangler\` (hash: d172d29d98306b9c96cfcaf16aef9056)
 				// Runtime types generated with workerd@
 				declare namespace Cloudflare {
+					interface GlobalProps {
+						mainModule: typeof import(\\"./index\\");
+					}
 					interface Env {
 						SOMETHING: \\"asdasdfasdf\\";
 						ANOTHER: \\"thing\\";
@@ -807,7 +916,10 @@ describe("generate types", () => {
 			await runWrangler("types --include-runtime=false");
 			expect(fs.existsSync("./worker-configuration.d.ts")).toBe(false);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating project types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating project types...
 
 				No project types to add.
 
@@ -841,7 +953,10 @@ describe("generate types", () => {
 					<runtime types go here>"
 				`);
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating project types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating project types...
 
 				No project types to add.
 
@@ -874,9 +989,15 @@ describe("generate types", () => {
 			await runWrangler("types --include-runtime=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating project types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating project types...
 
 				declare namespace Cloudflare {
+					interface GlobalProps {
+						mainModule: typeof import(\\"./index\\");
+					}
 					interface Env {
 					}
 				}
@@ -938,7 +1059,10 @@ describe("generate types", () => {
 
 		await runWrangler("types --include-runtime=false");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			export {};
 			declare global {
@@ -966,7 +1090,10 @@ describe("generate types", () => {
 
 		await runWrangler("types");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1005,7 +1132,10 @@ describe("generate types", () => {
 
 		await runWrangler("types --include-runtime=false");
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1059,7 +1189,10 @@ describe("generate types", () => {
 		await runWrangler("types --include-runtime=false");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1104,7 +1237,10 @@ describe("generate types", () => {
 		await runWrangler("types --include-runtime=false");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1142,7 +1278,10 @@ describe("generate types", () => {
 		await runWrangler("types --strict-vars=false --include-runtime=false");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1184,7 +1323,10 @@ describe("generate types", () => {
 		await runWrangler("types --include-runtime=false");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1223,7 +1365,10 @@ describe("generate types", () => {
 		await runWrangler("types --include-runtime=false");
 
 		expect(std.out).toMatchInlineSnapshot(`
-			"Generating project types...
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
 
 			declare namespace Cloudflare {
 				interface Env {
@@ -1285,7 +1430,10 @@ describe("generate types", () => {
 			await runWrangler("types --include-runtime=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating project types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating project types...
 
 				declare namespace Cloudflare {
 					interface Env {
@@ -1309,7 +1457,10 @@ describe("generate types", () => {
 			await runWrangler("types --strict-vars=false --include-runtime=false");
 
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating project types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating project types...
 
 				declare namespace Cloudflare {
 					interface Env {
@@ -1345,7 +1496,10 @@ describe("generate types", () => {
 					"types --include-runtime=false --env-interface CloudflareEnv"
 				);
 				expect(std.out).toMatchInlineSnapshot(`
-					"Generating project types...
+					"
+					 ⛅️ wrangler x.x.x
+					──────────────────
+					Generating project types...
 
 					declare namespace Cloudflare {
 						interface Env {
@@ -1555,7 +1709,10 @@ describe("generate types", () => {
 			);
 			await runWrangler("types --include-env=false");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating runtime types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating runtime types...
 
 				Runtime types generated.
 
@@ -1588,7 +1745,10 @@ describe("generate types", () => {
 			fs.writeFileSync("./.wrangler/types/runtime.d.ts", "blah");
 			await runWrangler("types --include-env=false");
 			expect(std.out).toMatchInlineSnapshot(`
-				"Generating runtime types...
+				"
+				 ⛅️ wrangler x.x.x
+				──────────────────
+				Generating runtime types...
 
 				Runtime types generated.
 
@@ -1605,5 +1765,56 @@ describe("generate types", () => {
 				"
 			`);
 		});
+	});
+
+	it("should generate types for VPC services bindings", async () => {
+		fs.writeFileSync(
+			"./index.ts",
+			`export default { async fetch(request, env) { return await env.VPC_API.fetch(request); } };`
+		);
+		fs.writeFileSync(
+			"./wrangler.json",
+			JSON.stringify({
+				compatibility_date: "2022-01-12",
+				name: "test-vpc-services",
+				main: "./index.ts",
+				vpc_services: [
+					{
+						binding: "VPC_API",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+					{
+						binding: "VPC_DATABASE",
+						service_id: "0299295b-b3ac-7760-8246-bca40877b3e0",
+					},
+				],
+			}),
+			"utf-8"
+		);
+
+		await runWrangler("types --include-runtime=false");
+		expect(std.out).toMatchInlineSnapshot(`
+			"
+			 ⛅️ wrangler x.x.x
+			──────────────────
+			Generating project types...
+
+			declare namespace Cloudflare {
+				interface GlobalProps {
+					mainModule: typeof import(\\"./index\\");
+				}
+				interface Env {
+					VPC_API: Fetcher;
+					VPC_DATABASE: Fetcher;
+				}
+			}
+			interface Env extends Cloudflare.Env {}
+
+			────────────────────────────────────────────────────────────
+			✨ Types written to worker-configuration.d.ts
+
+			📣 Remember to rerun 'wrangler types' after you change your wrangler.json file.
+			"
+		`);
 	});
 });

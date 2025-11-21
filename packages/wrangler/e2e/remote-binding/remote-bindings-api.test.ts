@@ -1,15 +1,25 @@
 import assert from "node:assert";
 import { resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import { CLOUDFLARE_ACCOUNT_ID } from "../helpers/account-id";
-import { WranglerE2ETestHelper } from "../helpers/e2e-wrangler-test";
+import {
+	importMiniflare,
+	importWrangler,
+	WranglerE2ETestHelper,
+} from "../helpers/e2e-wrangler-test";
 import { generateResourceName } from "../helpers/generate-resource-name";
 import type {
-	Miniflare,
 	MiniflareOptions,
+	Miniflare as MiniflareType,
 	RemoteProxyConnectionString,
 	Response,
 } from "miniflare";
+
+const { Miniflare } = await importMiniflare();
+const {
+	startRemoteProxySession: startRemoteProxySession,
+	maybeStartOrUpdateRemoteProxySession: maybeStartOrUpdateRemoteProxySession,
+} = await importWrangler();
 
 // Note: the tests in this file are simple ones that check basic functionalities of the remote bindings programmatic APIs
 //       various other aspects of these APIs (e.g. different bindings, reloading capabilities) are indirectly tested when
@@ -21,24 +31,15 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 		const remoteWorkerName = generateResourceName();
 		const helper = new WranglerE2ETestHelper();
 
-		const { Miniflare } = await helper.importMiniflare();
-
-		const {
-			experimental_startRemoteProxySession: startRemoteProxySession,
-			experimental_maybeStartOrUpdateRemoteProxySession:
-				maybeStartOrUpdateRemoteProxySession,
-		} = await helper.importWrangler();
-
 		beforeAll(async () => {
 			await helper.seed(resolve(__dirname, "./workers"));
-			await helper.run(
-				`wrangler deploy remote-worker.js --name ${remoteWorkerName} --compatibility-date 2025-01-01`
-			);
+			const { cleanup } = await helper.worker({
+				workerName: remoteWorkerName,
+				entryPoint: "remote-worker.js",
+				cleanOnTestFinished: false,
+			});
+			return cleanup;
 		}, 35_000);
-
-		afterAll(async () => {
-			await helper.run(`wrangler delete --name ${remoteWorkerName}`);
-		});
 
 		function getMfOptions(
 			remoteProxyConnectionString: RemoteProxyConnectionString
@@ -158,7 +159,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 						MY_SERVICE: {
 							type: "service",
 							service: remoteWorkerName,
-							experimental_remote: true,
+							remote: true,
 						},
 					},
 				});
@@ -189,7 +190,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 							MY_SERVICE: {
 								type: "service",
 								service: remoteWorkerName,
-								experimental_remote: true,
+								remote: true,
 							},
 						},
 					},
@@ -222,7 +223,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 							MY_SERVICE: {
 								type: "service",
 								service: remoteWorkerName,
-								experimental_remote: true,
+								remote: true,
 							},
 						},
 					},
@@ -255,7 +256,7 @@ describe.skipIf(!CLOUDFLARE_ACCOUNT_ID)(
 	}
 );
 
-async function timedDispatchFetch(mf: Miniflare): Promise<Response | null> {
+async function timedDispatchFetch(mf: MiniflareType): Promise<Response | null> {
 	try {
 		return await mf.dispatchFetch("http://localhost/", {
 			signal: AbortSignal.timeout(5000),

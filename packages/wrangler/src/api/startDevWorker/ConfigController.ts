@@ -17,9 +17,11 @@ import {
 } from "../../dev";
 import { getClassNamesWhichUseSQLite } from "../../dev/class-names-sqlite";
 import { getLocalPersistencePath } from "../../dev/get-local-persistence-path";
-import { getDockerPath } from "../../environment-variables/misc-variables";
+import {
+	getDisableConfigWatching,
+	getDockerPath,
+} from "../../environment-variables/misc-variables";
 import { UserError } from "../../errors";
-import { getFlag } from "../../experimental-flags";
 import { logger, runWithLogLevel } from "../../logger";
 import { checkTypesDiff } from "../../type-generation/helpers";
 import {
@@ -34,9 +36,9 @@ import {
 } from "../../utils/constants";
 import { getRules } from "../../utils/getRules";
 import { getScriptName } from "../../utils/getScriptName";
-import { isLegacyEnv } from "../../utils/isLegacyEnv";
 import { memoizeGetPort } from "../../utils/memoizeGetPort";
 import { printBindings } from "../../utils/print-bindings";
+import { useServiceEnvironments } from "../../utils/useServiceEnvironments";
 import { getZoneIdForPreview } from "../../zones";
 import { Controller } from "./BaseController";
 import { castErrorCause } from "./events";
@@ -155,11 +157,7 @@ async function resolveDevConfig(
 		// absolute resolved path
 		persist: localPersistencePath,
 		registry: input.dev?.registry,
-		bindVectorizeToProd: input.dev?.bindVectorizeToProd ?? false,
 		multiworkerPrimary: input.dev?.multiworkerPrimary,
-		imagesLocalMode: input.dev?.imagesLocalMode ?? false,
-		experimentalRemoteBindings:
-			input.dev?.experimentalRemoteBindings ?? getFlag("REMOTE_BINDINGS"),
 		enableContainers:
 			input.dev?.enableContainers ?? config.dev.enable_containers,
 		dockerPath: input.dev?.dockerPath ?? getDockerPath(),
@@ -205,8 +203,7 @@ async function resolveBindings(
 				"version_metadata",
 				input.bindings
 			)?.[0],
-		},
-		input.dev?.experimentalRemoteBindings
+		}
 	);
 
 	// Create a print function that captures the current bindings context
@@ -222,9 +219,7 @@ async function resolveBindings(
 			{
 				registry,
 				local: !input.dev?.remote,
-				imagesLocalMode: input.dev?.imagesLocalMode,
 				name: config.name,
-				vectorizeBindToProd: input.dev?.bindVectorizeToProd,
 			}
 		);
 	};
@@ -307,7 +302,7 @@ async function resolveConfig(
 			script: input.entrypoint,
 			moduleRoot: input.build?.moduleRoot,
 			// getEntry only needs to know if assets was specified.
-			// The actualy value is not relevant here, which is why not passing
+			// The actual value is not relevant here, which is why not passing
 			// the entire Assets object is fine.
 			assets: input?.assets,
 		},
@@ -337,6 +332,9 @@ async function resolveConfig(
 		compatibilityDate: getDevCompatibilityDate(config, input.compatibilityDate),
 		compatibilityFlags: input.compatibilityFlags ?? config.compatibility_flags,
 		complianceRegion: input.complianceRegion ?? config.compliance_region,
+		pythonModules: {
+			exclude: input.pythonModules?.exclude ?? config.python_modules.exclude,
+		},
 		entrypoint: entry.file,
 		projectRoot: entry.projectRoot,
 		bindings,
@@ -375,8 +373,8 @@ async function resolveConfig(
 		dev: await resolveDevConfig(config, input),
 		legacy: {
 			site: legacySite,
-			enableServiceEnvironments:
-				input.legacy?.enableServiceEnvironments ?? !isLegacyEnv(config),
+			useServiceEnvironments:
+				input.legacy?.useServiceEnvironments ?? useServiceEnvironments(config),
 		},
 		unsafe: {
 			capnp: input.unsafe?.capnp ?? unsafe?.capnp,
@@ -491,22 +489,36 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 				persistent: true,
 				ignoreInitial: true,
 			}).on("change", async (_event) => {
+				if (this.#configWatcher?.closed) {
+					return;
+				}
 				logger.debug(`${path.basename(configPath)} changed...`);
 				assert(
 					this.latestInput,
 					"Cannot be watching config without having first set an input"
 				);
-				void this.#updateConfig(this.latestInput);
+				logger.debug("config file changed", configPath);
+				this.#updateConfig(this.latestInput).catch((err) => {
+					this.emitErrorEvent({
+						type: "error",
+						reason: "Error resolving config after change",
+						cause: castErrorCause(err),
+						source: "ConfigController",
+						data: undefined,
+					});
+				});
 			});
 		}
 	}
 
 	public set(input: StartDevWorkerInput, throwErrors = false) {
+		logger.debug("setting config");
 		return runWithLogLevel(input.dev?.logLevel, () =>
 			this.#updateConfig(input, throwErrors)
 		);
 	}
 	public patch(input: Partial<StartDevWorkerInput>) {
+		logger.debug("patching config");
 		assert(
 			this.latestInput,
 			"Cannot call updateConfig without previously calling setConfig"
@@ -523,6 +535,11 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 	}
 
 	async #updateConfig(input: StartDevWorkerInput, throwErrors = false) {
+		logger.debug(
+			"Updating config...",
+			this.#abortController?.signal,
+			this.#configWatcher?.closed
+		);
 		this.#abortController?.abort();
 		this.#abortController = new AbortController();
 		const signal = this.#abortController.signal;
@@ -534,7 +551,7 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 					config: input.config,
 					env: input.env,
 					"dispatch-namespace": undefined,
-					"legacy-env": !input.legacy?.enableServiceEnvironments,
+					"legacy-env": !input.legacy?.useServiceEnvironments,
 					remote: !!input.dev?.remote,
 					upstreamProtocol:
 						input.dev?.origin?.secure === undefined
@@ -552,12 +569,13 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 				{ useRedirectIfAvailable: true }
 			);
 
-			if (typeof vitest === "undefined") {
-				void this.#ensureWatchingConfig(fileConfig.configPath);
+			if (!getDisableConfigWatching()) {
+				await this.#ensureWatchingConfig(fileConfig.configPath);
 			}
 
 			const { config: resolvedConfig, printCurrentBindings } =
 				await resolveConfig(fileConfig, input);
+
 			if (signal.aborted) {
 				return;
 			}
@@ -567,6 +585,16 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 
 			return this.latestConfig;
 		} catch (err) {
+			logger.debug("Error updating config", (err as Error).stack);
+			if (signal.aborted) {
+				logger.debug("Suppressing config error after signal aborted");
+
+				return;
+			}
+			if (this.#configWatcher?.closed) {
+				logger.debug("Suppressing config error after watcher closed");
+				return;
+			}
 			if (throwErrors) {
 				throw err;
 			} else {
@@ -589,8 +617,10 @@ export class ConfigController extends Controller<ConfigControllerEventMap> {
 		this.#printCurrentBindings?.(event.registry);
 	}
 
-	async teardown() {
+	override async teardown() {
 		logger.debug("ConfigController teardown beginning...");
+		await super.teardown();
+		this.#abortController?.abort();
 		await this.#configWatcher?.close();
 		logger.debug("ConfigController teardown complete");
 	}

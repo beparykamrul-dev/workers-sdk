@@ -7,6 +7,7 @@ import { normalizeString } from "../helpers/normalize";
 import { runInTempDir } from "../helpers/run-in-tmp";
 import { writeWranglerConfig } from "../helpers/write-wrangler-config";
 import type {
+	Config,
 	ConfigFields,
 	RawConfig,
 	RawDevConfig,
@@ -78,6 +79,8 @@ describe("normalizeAndValidateConfig()", () => {
 				upstream_protocol: "http",
 				host: undefined,
 				enable_containers: true,
+				inspector_port: undefined,
+				container_engine: undefined,
 			},
 			containers: undefined,
 			cloudchamber: {},
@@ -92,7 +95,6 @@ describe("normalizeAndValidateConfig()", () => {
 			legacy_env: true,
 			logfwdr: {
 				bindings: [],
-				schema: undefined,
 			},
 			send_metrics: undefined,
 			main: undefined,
@@ -105,6 +107,8 @@ describe("normalizeAndValidateConfig()", () => {
 			r2_buckets: [],
 			secrets_store_secrets: [],
 			unsafe_hello_world: [],
+			ratelimits: [],
+			vpc_services: [],
 			services: [],
 			analytics_engine_datasets: [],
 			route: undefined,
@@ -124,14 +128,15 @@ describe("normalizeAndValidateConfig()", () => {
 			},
 			dispatch_namespaces: [],
 			mtls_certificates: [],
-			usage_model: undefined,
 			vars: {},
 			define: {},
+			definedEnvironments: [],
+			targetEnvironment: undefined,
 			wasm_modules: undefined,
 			data_blobs: undefined,
 			workers_dev: undefined,
-			preview_urls: true,
-			zone_id: undefined,
+			preview_urls: undefined,
+			python_modules: { exclude: ["**/*.pyc"] },
 			no_bundle: undefined,
 			minify: undefined,
 			first_party_worker: undefined,
@@ -139,10 +144,24 @@ describe("normalizeAndValidateConfig()", () => {
 			logpush: undefined,
 			upload_source_maps: undefined,
 			placement: undefined,
+			worker_loaders: [],
 			tail_consumers: undefined,
 			pipelines: [],
 			workflows: [],
-		});
+			userConfigPath: undefined,
+			topLevelName: undefined,
+			alias: undefined,
+			find_additional_modules: undefined,
+			preserve_file_names: undefined,
+			base_dir: undefined,
+			limits: undefined,
+			keep_names: undefined,
+			assets: undefined,
+			observability: undefined,
+			compliance_region: undefined,
+			images: undefined,
+			media: undefined,
+		} satisfies Config);
 		expect(diagnostics.hasErrors()).toBe(false);
 		expect(diagnostics.hasWarnings()).toBe(false);
 	});
@@ -196,7 +215,11 @@ describe("normalizeAndValidateConfig()", () => {
 			);
 
 			expect(config).toEqual(
-				expect.objectContaining({ ...expectedConfig, main: undefined })
+				expect.objectContaining({
+					...expectedConfig,
+					main: undefined,
+					legacy_env: true,
+				})
 			);
 			expect(diagnostics.hasWarnings()).toBe(false);
 			expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
@@ -1183,6 +1206,7 @@ describe("normalizeAndValidateConfig()", () => {
 				  - Expected \\"upload_source_maps\\" to be of type boolean but got \\"INVALID\\".
 				  - Expected \\"observability.enabled\\" to be of type boolean but got \\"INVALID\\".
 				  - Expected \\"observability.logs.enabled\\" to be of type boolean but got undefined.
+				  - Expected \\"observability.traces.enabled\\" to be of type boolean but got undefined.
 				  - Expected \\"observability.head_sampling_rate\\" to be of type number but got \\"INVALID\\"."
 			`);
 		});
@@ -2154,6 +2178,69 @@ describe("normalizeAndValidateConfig()", () => {
 			});
 		});
 
+		// Media
+		describe("[media]", () => {
+			it("should error if media is an array", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{ media: [] } as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"media\\" should be an object but got []."
+		`);
+			});
+
+			it("should error if media is a string", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{ media: "BAD" } as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"media\\" should be an object but got \\"BAD\\"."
+		`);
+			});
+
+			it("should error if media is a number", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{ media: 999 } as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"media\\" should be an object but got 999."
+		`);
+			});
+
+			it("should error if media is null", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{ media: null } as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"media\\" should be an object but got null."
+		`);
+			});
+		});
+
 		// Worker Version Metadata
 		describe("[version_metadata]", () => {
 			it("should error if version_metadata is an array", () => {
@@ -2461,7 +2548,7 @@ describe("normalizeAndValidateConfig()", () => {
 					  - Expected \\"containers.max_instances\\" to be of type number but got \\"invalid\\".
 					  - Expected \\"containers.image_vars\\" to be of type object but got \\"invalid\\".
 					  - Expected \\"containers.scheduling_policy\\" field to be one of [\\"regional\\",\\"moon\\",\\"default\\"] but got \\"invalid\\".
-					  - Expected \\"containers.instance_type\\" field to be one of [\\"dev\\",\\"basic\\",\\"standard\\"] but got \\"invalid\\"."
+					  - Expected \\"containers.instance_type\\" field to be one of [\\"lite\\",\\"basic\\",\\"standard-1\\",\\"standard-2\\",\\"standard-3\\",\\"standard-4\\",\\"dev\\",\\"standard\\"] but got \\"invalid\\"."
 				`);
 			});
 
@@ -2661,6 +2748,44 @@ describe("normalizeAndValidateConfig()", () => {
 					  - \\"containers.rollout_step_percentage\\" cannot have more steps (4) than \\"max_instances\\" (2)"
 				`);
 			});
+
+			it("should warn when dev instance type is used", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						name: "test-worker",
+						containers: [
+							{
+								name: "test-container",
+								class_name: "TestClass",
+								image: "registry.cloudflare.com/test:latest",
+								instance_type: "dev",
+							},
+						],
+						durable_objects: {
+							bindings: [
+								{
+									name: "TEST_DO",
+									class_name: "TestClass",
+								},
+							],
+						},
+						migrations: [
+							{
+								tag: "v1",
+								new_sqlite_classes: ["TestClass"],
+							},
+						],
+					} as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - The \\"dev\\" instance_type has been renamed to \\"lite\\" and will be removed in a subsequent version. Please update your configuration to use \\"lite\\" instead."
+				`);
+			});
 		});
 
 		describe("[kv_namespaces]", () => {
@@ -2762,8 +2887,8 @@ describe("normalizeAndValidateConfig()", () => {
 					{
 						RESOURCES_PROVISION: true,
 						MULTIWORKER: false,
-						REMOTE_BINDINGS: false,
 						DEPLOY_REMOTE_DIFF_CHECK: false,
+						AUTOCREATE_RESOURCES: false,
 					},
 					() =>
 						normalizeAndValidateConfig(
@@ -2919,8 +3044,8 @@ describe("normalizeAndValidateConfig()", () => {
 					{
 						RESOURCES_PROVISION: true,
 						MULTIWORKER: false,
-						REMOTE_BINDINGS: false,
 						DEPLOY_REMOTE_DIFF_CHECK: false,
+						AUTOCREATE_RESOURCES: false,
 					},
 					() =>
 						normalizeAndValidateConfig(
@@ -3258,8 +3383,8 @@ describe("normalizeAndValidateConfig()", () => {
 					{
 						RESOURCES_PROVISION: true,
 						MULTIWORKER: false,
-						REMOTE_BINDINGS: false,
 						DEPLOY_REMOTE_DIFF_CHECK: false,
+						AUTOCREATE_RESOURCES: false,
 					},
 					() =>
 						normalizeAndValidateConfig(
@@ -3974,6 +4099,91 @@ describe("normalizeAndValidateConfig()", () => {
 			});
 		});
 
+		describe("[worker_loaders]", () => {
+			it("should error if worker_loaders is an object", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					// @ts-expect-error purposely using an invalid value
+					{ worker_loaders: {} },
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"worker_loaders\\" should be an array but got {}."
+		`);
+			});
+
+			it("should error if worker_loaders is null", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					// @ts-expect-error purposely using an invalid value
+					{ worker_loaders: null },
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+			"Processing wrangler configuration:
+			  - The field \\"worker_loaders\\" should be an array but got null."
+		`);
+			});
+
+			it("should accept valid bindings", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						worker_loaders: [
+							{
+								binding: "VALID",
+							},
+						],
+					},
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasErrors()).toBe(false);
+			});
+
+			it("should error if worker_loaders bindings are not valid", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						worker_loaders: [
+							// @ts-expect-error Test if empty object is caught
+							{},
+							{
+								binding: "VALID",
+							},
+							{
+								// @ts-expect-error Test if binding is not a string
+								binding: null,
+								invalid: true,
+							},
+						],
+					},
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(true);
+				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - Unexpected fields found in worker_loaders[2] field: \\"invalid\\""
+				`);
+				expect(diagnostics.hasErrors()).toBe(true);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - \\"worker_loaders[0]\\" bindings must have a string \\"binding\\" field but got {}.
+					  - \\"worker_loaders[2]\\" bindings must have a string \\"binding\\" field but got {\\"binding\\":null,\\"invalid\\":true}."
+				`);
+			});
+		});
+
 		describe("[unsafe_hello_world]", () => {
 			it("should error if unsafe_hello_world is an object", () => {
 				const { diagnostics } = normalizeAndValidateConfig(
@@ -4060,6 +4270,184 @@ describe("normalizeAndValidateConfig()", () => {
 					  - \\"unsafe_hello_world[0]\\" bindings must have a string \\"binding\\" field but got {}.
 					  - \\"unsafe_hello_world[1]\\" bindings must have a boolean \\"enable_timer\\" field but got {\\"binding\\":\\"VALID\\",\\"enable_timer\\":\\"yes\\"}.
 					  - \\"unsafe_hello_world[2]\\" bindings must have a string \\"binding\\" field but got {\\"binding\\":null,\\"invalid\\":true,\\"enable_timer\\":false}."
+				`);
+			});
+		});
+
+		describe("[ratelimit]", () => {
+			it("should error if ratelimit is an object", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					// @ts-expect-error purposely using an invalid value
+					{ ratelimits: {} },
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - The field \\"ratelimits\\" should be an array but got {}."
+				`);
+			});
+
+			it("should error if ratelimit is null", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					// @ts-expect-error purposely using an invalid value
+					{ ratelimits: null },
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - The field \\"ratelimits\\" should be an array but got null."
+				`);
+			});
+
+			it("should accept valid bindings", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						ratelimits: [
+							{
+								name: "RATE_LIMITER",
+								namespace_id: "1001",
+								simple: {
+									limit: 5,
+									period: 60,
+								},
+							},
+						],
+					},
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasErrors()).toBe(false);
+			});
+
+			it("should error if ratelimit bindings are not valid", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						ratelimits: [
+							// @ts-expect-error Test if empty object is caught
+							{},
+							// @ts-expect-error Test if simple is missing
+							{
+								name: "VALID",
+								namespace_id: "1001",
+							},
+							{
+								// @ts-expect-error Test if name is not a string
+								name: null,
+								// @ts-expect-error Test if namespace_id is not a string
+								namespace_id: 123,
+								simple: {
+									// @ts-expect-error Test if limit is not a number
+									limit: "not a number",
+									// @ts-expect-error Test if period is invalid
+									period: 90,
+								},
+								invalid: true,
+							},
+							{
+								name: "MISSING_PERIOD",
+								namespace_id: "1002",
+								// @ts-expect-error Test if period is missing
+								simple: {
+									limit: 10,
+								},
+							},
+						],
+					},
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(true);
+				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - Unexpected fields found in ratelimits[2] field: \\"invalid\\""
+				`);
+				expect(diagnostics.hasErrors()).toBe(true);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					  - \\"ratelimits[0]\\" bindings must have a string \\"name\\" field but got {}.
+					  - \\"ratelimits[0]\\" bindings must have a string \\"namespace_id\\" field but got {}.
+					  - \\"ratelimits[0]\\" bindings must have a \\"simple\\" configuration object but got {}.
+					  - \\"ratelimits[1]\\" bindings must have a \\"simple\\" configuration object but got {\\"name\\":\\"VALID\\",\\"namespace_id\\":\\"1001\\"}.
+					  - \\"ratelimits[2]\\" bindings must have a string \\"name\\" field but got {\\"name\\":null,\\"namespace_id\\":123,\\"simple\\":{\\"limit\\":\\"not a number\\",\\"period\\":90},\\"invalid\\":true}.
+					  - \\"ratelimits[2]\\" bindings must have a string \\"namespace_id\\" field but got {\\"name\\":null,\\"namespace_id\\":123,\\"simple\\":{\\"limit\\":\\"not a number\\",\\"period\\":90},\\"invalid\\":true}.
+					  - \\"ratelimits[2]\\" bindings \\"simple.limit\\" must be a number but got {\\"limit\\":\\"not a number\\",\\"period\\":90}.
+					  - \\"ratelimits[2]\\" bindings \\"simple.period\\" must be either 10 or 60 but got 90.
+					  - \\"ratelimits[3]\\" bindings \\"simple.period\\" is required and must be a number but got {\\"limit\\":10}."
+				`);
+			});
+		});
+
+		describe("[vpc_services]", () => {
+			it("should accept valid bindings", () => {
+				const { config, diagnostics } = normalizeAndValidateConfig(
+					{
+						vpc_services: [
+							{
+								binding: "MYAPI",
+								service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+							},
+							{
+								binding: "DATABASE",
+								service_id: "0299295b-b3ac-7760-8246-bca40877b3e0",
+							},
+						],
+					} as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(config.vpc_services).toEqual([
+					{
+						binding: "MYAPI",
+						service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+					},
+					{
+						binding: "DATABASE",
+						service_id: "0299295b-b3ac-7760-8246-bca40877b3e0",
+					},
+				]);
+				expect(diagnostics.hasErrors()).toBe(false);
+			});
+
+			it("should error if vpc_services bindings are not valid", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						vpc_services: [
+							{},
+							{
+								binding: "VALID",
+								service_id: "0199295b-b3ac-7760-8246-bca40877b3e9",
+							},
+							{ binding: null, service_id: 123, invalid: true },
+							{ binding: "MISSING_SERVICE_ID" },
+						],
+					} as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasErrors()).toBe(true);
+				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
+					  "Processing wrangler configuration:
+					    - \\"vpc_services[0]\\" bindings should have a string \\"binding\\" field but got {}.
+					    - \\"vpc_services[0]\\" bindings must have a \\"service_id\\" field but got {}.
+					    - \\"vpc_services[2]\\" bindings should have a string \\"binding\\" field but got {\\"binding\\":null,\\"service_id\\":123,\\"invalid\\":true}.
+					    - \\"vpc_services[2]\\" bindings must have a \\"service_id\\" field but got {\\"binding\\":null,\\"service_id\\":123,\\"invalid\\":true}.
+					    - \\"vpc_services[3]\\" bindings must have a \\"service_id\\" field but got {\\"binding\\":\\"MISSING_SERVICE_ID\\"}."
 				`);
 			});
 		});
@@ -4639,9 +5027,9 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasErrors()).toBe(false);
 				expect(diagnostics.hasWarnings()).toBe(true);
 				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
-			          "Processing wrangler configuration:
-			            - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
-		        `);
+					"Processing wrangler configuration:
+					  - Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
+				`);
 			});
 
 			it("should error if named environment contains a `name` field, even if there is no top-level name", () => {
@@ -4665,9 +5053,9 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasWarnings()).toBe(true);
 				expect(diagnostics.hasErrors()).toBe(true);
 				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
-			          "Processing wrangler configuration:
-			            - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
-		        `);
+					"Processing wrangler configuration:
+					  - Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
+				`);
 				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
 			          "Processing wrangler configuration:
 
@@ -4699,9 +5087,9 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasWarnings()).toBe(true);
 				expect(diagnostics.hasErrors()).toBe(true);
 				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
-			          "Processing wrangler configuration:
-			            - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
-		        `);
+					"Processing wrangler configuration:
+					  - Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
+				`);
 				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
 			          "Processing wrangler configuration:
 
@@ -4732,7 +5120,7 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(config.account_id).toBeUndefined();
 				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
 					"Processing wrangler configuration:
-					  - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
+					  - Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
 				`);
 				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
 					"Processing wrangler configuration:
@@ -4766,7 +5154,7 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasWarnings()).toBe(true);
 				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
 					"Processing wrangler configuration:
-					  - Experimental: Service environments are in beta, and their behaviour is guaranteed to change in the future. DO NOT USE IN PRODUCTION."
+					  - Service environments are deprecated, and will be removed in the future. DO NOT USE IN PRODUCTION."
 				`);
 				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
 					"Processing wrangler configuration:
@@ -6299,7 +6687,7 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasErrors()).toBe(true);
 				expect(diagnostics.renderErrors()).toMatchInlineSnapshot(`
 					"Processing wrangler configuration:
-					  - \\"observability.enabled\\" or \\"observability.logs.enabled\\" is required.
+					  - \\"observability.enabled\\" or \\"observability.logs.enabled\\" or \\"observability.traces.enabled\\" is required.
 					  - Expected \\"observability.head_sampling_rate\\" to be of type number but got true."
 				`);
 			});
@@ -6353,6 +6741,29 @@ describe("normalizeAndValidateConfig()", () => {
 				expect(diagnostics.hasErrors()).toBe(false);
 			});
 
+			it("should not error on nested [observability.traces] config only", () => {
+				const { diagnostics } = normalizeAndValidateConfig(
+					{
+						observability: {
+							traces: {
+								enabled: true,
+							},
+						},
+					} as unknown as RawConfig,
+					undefined,
+					undefined,
+					{ env: undefined }
+				);
+
+				expect(diagnostics.hasWarnings()).toBe(false);
+				expect(diagnostics.renderWarnings()).toMatchInlineSnapshot(`
+					"Processing wrangler configuration:
+					"
+				`);
+
+				expect(diagnostics.hasErrors()).toBe(false);
+			});
+
 			it("should not error on mixed observability config", () => {
 				const { diagnostics } = normalizeAndValidateConfig(
 					{
@@ -6360,6 +6771,9 @@ describe("normalizeAndValidateConfig()", () => {
 							enabled: true,
 							logs: {
 								invocation_logs: false,
+							},
+							traces: {
+								destinations: [],
 							},
 						},
 					} as unknown as RawConfig,

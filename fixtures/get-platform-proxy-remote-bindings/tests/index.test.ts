@@ -14,35 +14,50 @@ const execOptions = {
 	encoding: "utf8",
 	env: { ...process.env, ...auth },
 } as const;
-const remoteWorkerName = `tmp-e2e-worker-test-remote-bindings-${randomUUID().split("-")[0]}`;
-const remoteStagingWorkerName = `tmp-e2e-staging-worker-test-remote-bindings-${randomUUID().split("-")[0]}`;
-const remoteKvName = `tmp-e2e-remote-kv-test-remote-bindings-${randomUUID().split("-")[0]}`;
+const remoteWorkerName = `preserve-e2e-get-platform-proxy-remote`;
+const remoteStagingWorkerName = `preserve-e2e-get-platform-proxy-remote-staging`;
+const remoteKvName = `tmp-e2e-kv${Date.now()}-test-remote-bindings-${randomUUID().split("-")[0]}`;
 
 if (auth) {
 	describe("getPlatformProxy - remote bindings", { timeout: 50_000 }, () => {
 		let remoteKvId: string;
 
 		beforeAll(async () => {
-			const deployOut = execSync(
-				`pnpm wrangler deploy remote-worker.js --name ${remoteWorkerName} --compatibility-date 2025-06-19`,
-				execOptions
-			);
+			const deployedUrl =
+				"https://preserve-e2e-get-platform-proxy-remote.devprod-testing7928.workers.dev/";
 
-			if (!new RegExp(`Deployed\\s+${remoteWorkerName}\\b`).test(deployOut)) {
-				throw new Error(`Failed to deploy ${remoteWorkerName}`);
+			try {
+				assert((await fetch(deployedUrl)).status !== 404);
+			} catch (e) {
+				execSync(
+					`pnpm wrangler deploy remote-worker.js --name ${remoteWorkerName} --compatibility-date 2025-06-19`,
+					execOptions
+				);
+				await vi.waitFor(
+					async () => {
+						const response = await fetch(deployedUrl);
+						expect(response.status).toBe(200);
+					},
+					{ timeout: 5000, interval: 500 }
+				);
 			}
 
-			const stagingDeployOut = execSync(
-				`pnpm wrangler deploy remote-worker.staging.js --name ${remoteStagingWorkerName} --compatibility-date 2025-06-19`,
-				execOptions
-			);
-
-			if (
-				!new RegExp(`Deployed\\s+${remoteStagingWorkerName}\\b`).test(
-					stagingDeployOut
-				)
-			) {
-				throw new Error(`Failed to deploy ${remoteStagingWorkerName}`);
+			const stagingDeployedUrl =
+				"https://preserve-e2e-get-platform-proxy-remote-staging.devprod-testing7928.workers.dev/";
+			try {
+				assert((await fetch(stagingDeployedUrl)).status !== 404);
+			} catch {
+				execSync(
+					`pnpm wrangler deploy remote-worker.staging.js --name ${remoteStagingWorkerName} --compatibility-date 2025-06-19`,
+					execOptions
+				);
+				await vi.waitFor(
+					async () => {
+						const response = await fetch(stagingDeployedUrl);
+						expect(response.status).toBe(200);
+					},
+					{ timeout: 5000, interval: 500 }
+				);
 			}
 
 			const kvAddOut = execSync(
@@ -65,17 +80,21 @@ if (auth) {
 		}, 35_000);
 
 		afterAll(() => {
-			execSync(`pnpm wrangler delete --name ${remoteWorkerName}`, execOptions);
-			execSync(
-				`pnpm wrangler delete --name ${remoteStagingWorkerName}`,
-				execOptions
-			);
-			execSync(
-				`pnpm wrangler kv namespace delete --namespace-id=${remoteKvId}`,
-				execOptions
-			);
+			try {
+				execSync(
+					`pnpm wrangler kv namespace delete --namespace-id=${remoteKvId}`,
+					execOptions
+				);
+			} catch {}
 
-			rmSync("./.tmp", { recursive: true, force: true });
+			try {
+				rmSync("./.tmp", {
+					recursive: true,
+					force: true,
+					maxRetries: 10,
+					retryDelay: 100,
+				});
+			} catch {}
 		}, 35_000);
 
 		describe("normal usage", () => {
@@ -92,14 +111,14 @@ if (auth) {
 								{
 									binding: "MY_WORKER",
 									service: remoteWorkerName,
-									experimental_remote: true,
+									remote: true,
 								},
 							],
 							kv_namespaces: [
 								{
 									binding: "MY_KV",
 									id: remoteKvId,
-									experimental_remote: true,
+									remote: true,
 								},
 							],
 							env: {
@@ -108,14 +127,14 @@ if (auth) {
 										{
 											binding: "MY_WORKER",
 											service: remoteStagingWorkerName,
-											experimental_remote: true,
+											remote: true,
 										},
 									],
 									kv_namespaces: [
 										{
 											binding: "MY_KV",
 											id: remoteKvId,
-											experimental_remote: true,
+											remote: true,
 										},
 									],
 								},
@@ -137,7 +156,6 @@ if (auth) {
 					MY_KV: KVNamespace;
 				}>({
 					configPath: "./.tmp/normal-usage/wrangler.json",
-					experimental: { remoteBindings: true },
 				});
 
 				const response = await fetchFromWorker(env.MY_WORKER, "OK");
@@ -160,7 +178,6 @@ if (auth) {
 					MY_KV: KVNamespace;
 				}>({
 					configPath: "./.tmp/normal-usage/wrangler.json",
-					experimental: { remoteBindings: true },
 					environment: "staging",
 				});
 
@@ -173,29 +190,6 @@ if (auth) {
 
 				const kvValue = await env.MY_KV.get("test-key");
 				expect(kvValue).toEqual("remote-kv-value");
-
-				await dispose();
-			});
-
-			test("getPlatformProxy does not work with remote bindings if the experimental remoteBindings flag is not turned on", async () => {
-				const { env, dispose } = await getPlatformProxy<{
-					MY_WORKER: Fetcher;
-					MY_KV: KVNamespace;
-				}>({
-					configPath: "./.tmp/normal-usage/wrangler.json",
-				});
-
-				const response = await fetchFromWorker(
-					env.MY_WORKER,
-					"Service Unavailable"
-				);
-				const workerText = await response?.text();
-				expect(workerText).toEqual(
-					`Couldn't find a local dev session for the "default" entrypoint of service "${remoteWorkerName}" to proxy to`
-				);
-
-				const kvValue = await env.MY_KV.get("test-key");
-				expect(kvValue).toEqual(null);
 
 				await dispose();
 			});
@@ -219,7 +213,7 @@ if (auth) {
 								{
 									binding: "MY_WORKER",
 									service: remoteWorkerName,
-									experimental_remote: true,
+									remote: true,
 								},
 							],
 						},
@@ -233,7 +227,6 @@ if (auth) {
 					MY_WORKER: Fetcher;
 				}>({
 					configPath: "./.tmp/config-with-invalid-account-id/wrangler.json",
-					experimental: { remoteBindings: true },
 				});
 
 				const response = await fetchFromWorker(env.MY_WORKER, "OK", 10_000);
@@ -257,7 +250,7 @@ if (auth) {
 								{
 									binding: "MY_WORKER",
 									service: remoteWorkerName,
-									experimental_remote: true,
+									remote: true,
 								},
 							],
 						},
@@ -271,7 +264,6 @@ if (auth) {
 					MY_WORKER: Fetcher;
 				}>({
 					configPath: "./.tmp/config-with-no-account-id/wrangler.json",
-					experimental: { remoteBindings: true },
 				});
 
 				const response = await fetchFromWorker(env.MY_WORKER, "OK");
