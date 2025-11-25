@@ -49,8 +49,8 @@ catalogs:
       specifier: 1.20250816.0
       version: 1.20250816.0
     ws:
-      specifier: 8.18.0
-      version: 8.18.0
+      specifier: 8.18.1
+      version: 8.18.1
   vite-plugin:
     vite:
       specifier: 7.0.0
@@ -1794,7 +1794,7 @@ importers:
         version: 1.20250816.0
       ws:
         specifier: catalog:default
-        version: 8.18.0
+        version: 8.18.1
       youch:
         specifier: 4.1.0-beta.10
         version: 4.1.0-beta.10(patch_hash=flgmw54jmjdxqmelxigtxg6kum)
@@ -2141,7 +2141,7 @@ importers:
         version: link:../wrangler
       ws:
         specifier: catalog:default
-        version: 8.18.0
+        version: 8.18.1
     devDependencies:
       '@cloudflare/containers-shared':
         specifier: workspace:*
@@ -3768,7 +3768,7 @@ importers:
         version: 0.4.0(vitest@3.2.3)
       ws:
         specifier: catalog:default
-        version: 8.18.0
+        version: 8.18.1
       xdg-app-paths:
         specifier: ^8.3.0
         version: 8.3.0
@@ -13245,6 +13245,18 @@ packages:
 
   ws@8.18.0:
     resolution: {integrity: sha512-8VbfWfHLbbwu3+N6OKsOMpBdT4kXPDDB9cJk2bJ6mh9ucxdlnNvH1e+roYkKmN9Nxw2yjz7VzeO9oOz2zJ04Pw==}
+    engines: {node: '>=10.0.0'}
+    peerDependencies:
+      bufferutil: ^4.0.1
+      utf-8-validate: '>=5.0.2'
+    peerDependenciesMeta:
+      bufferutil:
+        optional: true
+      utf-8-validate:
+        optional: true
+
+  ws@8.18.1:
+    resolution: {integrity: sha512-RKW2aJZMXeMxVpnZ6bck+RswznaxmzdULiBr6KY7XkTnW8uvt0iT9H5DkHUChXrc+uurzwa0rVI16n/Xzjdz1w==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -23906,6 +23918,8 @@ snapshots:
   ws@8.17.0: {}
 
   ws@8.18.0: {}
+
+  ws@8.18.1: {}
 
   xdg-app-paths@8.3.0:
     dependencies:
